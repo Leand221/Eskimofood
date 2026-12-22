@@ -1,0 +1,6 @@
+{
+  "name": "EskimóFood",
+  "description": "Delivery oficial de sorvetes, picolés, paletas e potes Eskimó com pedido rápido, taxa de entrega automática e acompanhamento em tempo real.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,674 @@
+import type {
+  DeliveryRecognitionResult,
+  DeliveryZone,
+  StoreOpenStatus,
+  StoreSettings,
+} from '../types';
+
+export function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function parseTimeToMinutes(hhmm?: string): number | null {
+  if (!hhmm) return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+export function getStoreOpenStatus(
+  settings: StoreSettings,
+  now: Date = new Date()
+): StoreOpenStatus {
+  const openingTime =
+    parseTimeToMinutes(settings.openingTime) !== null
+      ? (settings.openingTime as string).trim()
+      : '09:00';
+  const closingTime =
+    parseTimeToMinutes(settings.closingTime) !== null
+      ? (settings.closingTime as string).trim()
+      : '22:00';
+  const scheduleEnabled = settings.scheduleEnabled ?? true;
+  const manualClosed = settings.manualClosed === true;
+  const customMsg = (settings.closedMessage || '').trim();
+
+  if (manualClosed) {
+    return {
+      isOpen: false,
+      reason: 'manual',
+      statusLabel: 'Loja fechada no momento',
+      detailLabel:
+        customMsg ||
+        (scheduleEnabled
+          ? `Fechada temporariamente pelo gerente · Horário normal: ${openingTime} às ${closingTime}`
+          : 'Fechada temporariamente pelo gerente. Voltamos em breve!'),
+      openingTime,
+      closingTime,
+      scheduleEnabled,
+      manualClosed: true,
+    };
+  }
+
+  const openMin = parseTimeToMinutes(openingTime);
+  const closeMin = parseTimeToMinutes(closingTime);
+
+  if (scheduleEnabled && openMin !== null && closeMin !== null && openMin !== closeMin) {
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const isInsideHours =
+      openMin < closeMin
+        ? nowMin >= openMin && nowMin < closeMin
+        : nowMin >= openMin || nowMin < closeMin;
+
+    if (!isInsideHours) {
+      return {
+        isOpen: false,
+        reason: 'outside_hours',
+        statusLabel: 'Loja fechada agora',
+        detailLabel:
+          customMsg ||
+          `Nosso horário de atendimento é das ${openingTime} às ${closingTime}.`,
+        openingTime,
+        closingTime,
+        scheduleEnabled: true,
+        manualClosed: false,
+      };
+    }
+  }
+
+  return {
+    isOpen: true,
+    reason: 'open',
+    statusLabel: 'Loja aberta',
+    detailLabel: scheduleEnabled
+      ? `Atendimento hoje das ${openingTime} às ${closingTime}`
+      : 'Aberta para pedidos agora',
+    openingTime,
+    closingTime,
+    scheduleEnabled,
+    manualClosed: false,
+  };
+}
+
+export function formatBRL(value: number): string {
+  return value.toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+}
+
+export function formatKm(value: number): string {
+  return `${value.toFixed(2).replace('.', ',')} km`;
+}
+
+export function formatPhoneBR(value: string): string {
+  const digits = value.replace(/\D/g, '').slice(0, 11);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 7) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export function formatCepBR(value: string): string {
+  const digits = value.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 5) return digits;
+  return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+}
+
+export function buildCoordsMapsUrl(lat: number, lng: number): string {
+  return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+}
+
+export function buildAddressMapsUrl(params: {
+  street: string;
+  number: string;
+  neighborhood: string;
+  cep: string;
+}): string {
+  const query = [
+    `${params.street}, ${params.number}`,
+    params.neighborhood,
+    params.cep,
+    'Brasil',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
+export function parseCoordsString(coords?: string | null): { lat: number; lng: number } | null {
+  if (!coords) return null;
+  const parts = coords.split(',').map((s) => Number(s.trim()));
+  if (parts.length !== 2) return null;
+  const [lat, lng] = parts;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { lat, lng };
+}
+
+export function calculateHaversineKm(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+export function calculateFuelStats(
+  fuelPricePerLiter?: number,
+  kmPerLiter?: number
+): { costPerKmOneWay: number; costPerKmRoundTrip: number } {
+  const price = Math.max(0, Number(fuelPricePerLiter) || 0);
+  const efficiency = Math.max(0, Number(kmPerLiter) || 0);
+  if (price <= 0 || efficiency <= 0) {
+    return { costPerKmOneWay: 0, costPerKmRoundTrip: 0 };
+  }
+  const costPerKmOneWay = price / efficiency;
+  return {
+    costPerKmOneWay,
+    costPerKmRoundTrip: costPerKmOneWay * 2,
+  };
+}
+
+export function normalizeWhatsappBrazil(rawPhone: string): string {
+  let digits = rawPhone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  if (!digits.startsWith('55') && (digits.length === 10 || digits.length === 11)) {
+    digits = `55${digits}`;
+  }
+  return digits;
+}
+
+export function buildWhatsappOrderHandoff(params: {
+  storeWhatsapp: string;
+  orderNumber: string;
+  customerName: string;
+  customerWhatsapp: string;
+  items: { name: string; quantity: number; unitPrice: number }[];
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  paymentLabel: string;
+  changeFor: string;
+  addressLine: string;
+  cep: string;
+  neighborhood: string;
+  recognizedZone: string;
+  estimatedMinutes: string;
+  locationUrl: string;
+  locationCoords: string;
+}): { waUrl: string; message: string } {
+  const itemLines = params.items
+    .map(
+      (it) =>
+        `• ${it.quantity}x ${it.name} — ${formatBRL(it.unitPrice * it.quantity)}`
+    )
+    .join('\n');
+
+  const feeText = params.deliveryFee === 0 ? 'Grátis' : formatBRL(params.deliveryFee);
+  const paymentText =
+    params.changeFor && params.paymentLabel.toLowerCase().includes('dinheiro')
+      ? `${params.paymentLabel} (Troco para ${params.changeFor})`
+      : params.paymentLabel;
+
+  const lines = [
+    `*Novo Pedido EskimóFood — #${params.orderNumber}*`,
+    ``,
+    `*Itens escolhidos:*`,
+    itemLines,
+    ``,
+    `*Subtotal:* ${formatBRL(params.subtotal)}`,
+    `*Entrega (${params.recognizedZone}):* ${feeText}`,
+    `*Previsão inicial:* ${params.estimatedMinutes}`,
+    `*Total a pagar na entrega:* ${formatBRL(params.total)}`,
+    ``,
+    `*Pagamento na entrega:* ${paymentText}`,
+    `*Endereço:* ${params.addressLine}`,
+    `*Bairro:* ${params.neighborhood} · *CEP:* ${params.cep}`,
+    `*Localização no Maps:* ${params.locationUrl}`,
+  ];
+
+  if (params.locationCoords) {
+    lines.push(`*Coordenadas GPS:* ${params.locationCoords}`);
+  }
+  if (params.customerName) {
+    lines.push(`*Cliente:* ${params.customerName}`);
+  }
+  if (params.customerWhatsapp) {
+    lines.push(`*WhatsApp do cliente:* ${params.customerWhatsapp}`);
+  }
+
+  lines.push(``, `Aguardo a confirmação por aqui no WhatsApp!`);
+  const message = lines.join('\n');
+  const storeDigits = normalizeWhatsappBrazil(params.storeWhatsapp);
+  const waUrl =
+    storeDigits.length >= 10
+      ? `https://wa.me/${storeDigits}?text=${encodeURIComponent(message)}`
+      : `https://wa.me/?text=${encodeURIComponent(message)}`;
+
+  return { waUrl, message };
+}
+
+export function getFreeDeliverySummary(
+  settings: StoreSettings,
+  zones: DeliveryZone[] = []
+): {
+  minQty: number;
+  thresholdBRL: number;
+  neighborhoods: string[];
+  hasAnyRule: boolean;
+} {
+  const minQty = Math.max(0, Math.floor(Number(settings.freeDeliveryMinQty ?? 0) || 0));
+  const thresholdBRL = Math.max(0, Number(settings.freeDeliveryThreshold ?? 0) || 0);
+  const rawList: string[] = [
+    ...(Array.isArray(settings.freeDeliveryNeighborhoods)
+      ? settings.freeDeliveryNeighborhoods
+      : []),
+  ];
+  zones
+    .filter((z) => z.active && z.fee === 0 && Array.isArray(z.neighborhoods))
+    .forEach((z) => {
+      rawList.push(...z.neighborhoods);
+    });
+
+  const seen = new Set<string>();
+  const neighborhoods: string[] = [];
+  rawList.forEach((nb) => {
+    const clean = nb.trim();
+    const norm = normalizeText(clean);
+    if (norm.length >= 2 && !seen.has(norm)) {
+      seen.add(norm);
+      neighborhoods.push(clean);
+    }
+  });
+
+  return {
+    minQty,
+    thresholdBRL,
+    neighborhoods,
+    hasAnyRule: minQty > 0 || thresholdBRL > 0 || neighborhoods.length > 0,
+  };
+}
+
+export function recognizeDeliveryFee(params: {
+  neighborhood: string;
+  street: string;
+  cep: string;
+  subtotal: number;
+  itemCount?: number;
+  zones: DeliveryZone[];
+  settings: StoreSettings;
+  customerLat?: number | null;
+  customerLng?: number | null;
+  locationCoords?: string;
+}): DeliveryRecognitionResult {
+  const activeZones = params.zones.filter((z) => z.active);
+  const radiusZones = activeZones
+    .filter((z) => typeof z.maxKm === 'number' && z.maxKm > 0)
+    .sort((a, b) => (a.maxKm || 0) - (b.maxKm || 0));
+
+  const normNeighborhood = normalizeText(params.neighborhood);
+  const normStreet = normalizeText(params.street);
+  const combinedAddress = `${normNeighborhood} ${normStreet}`.trim();
+  const itemCount = Math.max(0, Math.floor(Number(params.itemCount ?? 0) || 0));
+  const freeSummary = getFreeDeliverySummary(params.settings, params.zones);
+
+  const matchedFreeNeighborhood =
+    combinedAddress.length >= 2
+      ? freeSummary.neighborhoods.find((nb) => {
+          const cleanNb = normalizeText(nb);
+          return (
+            cleanNb.length >= 2 &&
+            (normNeighborhood.includes(cleanNb) || combinedAddress.includes(cleanNb))
+          );
+        })
+      : undefined;
+
+  const qualifiesByQty =
+    freeSummary.minQty > 0 && itemCount >= freeSummary.minQty;
+  const qualifiesByThreshold =
+    freeSummary.thresholdBRL > 0 && params.subtotal >= freeSummary.thresholdBRL;
+
+  const hasStoreCoords =
+    typeof params.settings.storeLat === 'number' &&
+    Number.isFinite(params.settings.storeLat) &&
+    typeof params.settings.storeLng === 'number' &&
+    Number.isFinite(params.settings.storeLng);
+
+  const parsedCoords =
+    typeof params.customerLat === 'number' &&
+    Number.isFinite(params.customerLat) &&
+    typeof params.customerLng === 'number' &&
+    Number.isFinite(params.customerLng)
+      ? { lat: params.customerLat, lng: params.customerLng }
+      : parseCoordsString(params.locationCoords);
+
+  if (hasStoreCoords && parsedCoords && radiusZones.length > 0) {
+    const distanceKm = calculateHaversineKm(
+      params.settings.storeLat as number,
+      params.settings.storeLng as number,
+      parsedCoords.lat,
+      parsedCoords.lng
+    );
+
+    const matchedRadius = radiusZones.find(
+      (zone) => distanceKm <= (zone.maxKm as number)
+    );
+
+    const estimatedMinutes = matchedRadius
+      ? `${matchedRadius.estimatedMinutes}–${matchedRadius.estimatedMinutes + 10} min`
+      : params.settings.defaultEstimatedMinutes;
+
+    const baseFee = matchedRadius
+      ? matchedRadius.fee
+      : params.settings.defaultDeliveryFee;
+
+    const distanceLabel = formatKm(distanceKm);
+    const zoneName = matchedRadius
+      ? `${matchedRadius.name} · ${distanceLabel}`
+      : `Fora dos raios (${distanceLabel})`;
+
+    if (matchedFreeNeighborhood) {
+      return {
+        fee: 0,
+        zoneName: `Bairro grátis: ${matchedFreeNeighborhood} · ${distanceLabel}`,
+        estimatedMinutes,
+        isFreeDelivery: true,
+        matchedBy: 'neighborhood',
+        freeReason: 'neighborhood',
+        distanceKm,
+        matchedRadiusKm: matchedRadius?.maxKm ?? null,
+      };
+    }
+
+    if (qualifiesByQty) {
+      return {
+        fee: 0,
+        zoneName: `${zoneName} (Grátis p/ ${freeSummary.minQty}+ itens)`,
+        estimatedMinutes,
+        isFreeDelivery: true,
+        matchedBy: 'quantity',
+        freeReason: 'quantity',
+        distanceKm,
+        matchedRadiusKm: matchedRadius?.maxKm ?? null,
+      };
+    }
+
+    if (qualifiesByThreshold) {
+      return {
+        fee: 0,
+        zoneName: `${zoneName} (Frete grátis)`,
+        estimatedMinutes,
+        isFreeDelivery: true,
+        matchedBy: 'threshold',
+        freeReason: 'threshold',
+        distanceKm,
+        matchedRadiusKm: matchedRadius?.maxKm ?? null,
+      };
+    }
+
+    return {
+      fee: baseFee,
+      zoneName,
+      estimatedMinutes,
+      isFreeDelivery: baseFee === 0,
+      matchedBy: matchedRadius ? 'radius' : 'out_of_radius',
+      distanceKm,
+      matchedRadiusKm: matchedRadius?.maxKm ?? null,
+    };
+  }
+
+  // Fallback to neighborhood / CEP matching when coordinates are not yet resolved
+  const cepDigits = params.cep.replace(/\D/g, '');
+
+  let matchedZone: DeliveryZone | undefined;
+  let matchedBy: 'neighborhood' | 'cep' | 'threshold' | 'default' = 'default';
+
+  if (combinedAddress.length >= 2) {
+    matchedZone = activeZones.find((zone) =>
+      zone.neighborhoods.some((nb) => {
+        const cleanNb = normalizeText(nb);
+        return (
+          cleanNb.length >= 2 &&
+          (normNeighborhood.includes(cleanNb) || combinedAddress.includes(cleanNb))
+        );
+      })
+    );
+    if (matchedZone) {
+      matchedBy = 'neighborhood';
+    }
+  }
+
+  if (!matchedZone && cepDigits.length >= 3) {
+    matchedZone = activeZones.find((zone) =>
+      zone.cepPrefixes.some((prefix) => {
+        const cleanPrefix = prefix.replace(/\D/g, '');
+        return cleanPrefix.length >= 2 && cepDigits.startsWith(cleanPrefix);
+      })
+    );
+    if (matchedZone) {
+      matchedBy = 'cep';
+    }
+  }
+
+  const baseFee = matchedZone ? matchedZone.fee : params.settings.defaultDeliveryFee;
+  const zoneName = matchedZone
+    ? matchedZone.name
+    : normNeighborhood
+      ? `Bairro ${params.neighborhood.trim()}`
+      : radiusZones.length > 0 && hasStoreCoords
+        ? 'Informe GPS ou endereço para calcular o raio'
+        : 'Taxa padrão de entrega';
+
+  const estimatedMinutes = matchedZone
+    ? `${matchedZone.estimatedMinutes}–${matchedZone.estimatedMinutes + 10} min`
+    : params.settings.defaultEstimatedMinutes;
+
+  if (matchedFreeNeighborhood) {
+    return {
+      fee: 0,
+      zoneName: `Bairro com entrega grátis (${matchedFreeNeighborhood})`,
+      estimatedMinutes,
+      isFreeDelivery: true,
+      matchedBy: 'neighborhood',
+      freeReason: 'neighborhood',
+      distanceKm: null,
+      matchedRadiusKm: null,
+    };
+  }
+
+  if (qualifiesByQty) {
+    return {
+      fee: 0,
+      zoneName: `${zoneName} (Grátis p/ ${freeSummary.minQty}+ itens)`,
+      estimatedMinutes,
+      isFreeDelivery: true,
+      matchedBy: 'quantity',
+      freeReason: 'quantity',
+      distanceKm: null,
+      matchedRadiusKm: null,
+    };
+  }
+
+  if (qualifiesByThreshold) {
+    return {
+      fee: 0,
+      zoneName: `${zoneName} (Frete grátis)`,
+      estimatedMinutes,
+      isFreeDelivery: true,
+      matchedBy: 'threshold',
+      freeReason: 'threshold',
+      distanceKm: null,
+      matchedRadiusKm: null,
+    };
+  }
+
+  return {
+    fee: baseFee,
+    zoneName,
+    estimatedMinutes,
+    isFreeDelivery: baseFee === 0,
+    matchedBy,
+    distanceKm: null,
+    matchedRadiusKm: null,
+  };
+}
+
+export interface ViaCepAddress {
+  logradouro?: string;
+  bairro?: string;
+  localidade?: string;
+  uf?: string;
+  erro?: boolean;
+}
+
+export async function lookupCep(cep: string): Promise<ViaCepAddress | null> {
+  const digits = cep.replace(/\D/g, '');
+  if (digits.length !== 8) return null;
+  try {
+    const resp = await fetch(`https://viacep.com.br/ws/${digits}/json/`);
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as ViaCepAddress;
+    if (data.erro) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export interface ReverseGeocodedAddress {
+  cep?: string;
+  street?: string;
+  number?: string;
+  neighborhood?: string;
+  displayName?: string;
+}
+
+export async function reverseGeocodeCoords(
+  lat: number,
+  lng: number
+): Promise<ReverseGeocodedAddress | null> {
+  try {
+    const resp = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=pt-BR`
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      display_name?: string;
+      address?: {
+        postcode?: string;
+        road?: string;
+        house_number?: string;
+        suburb?: string;
+        neighbourhood?: string;
+        quarter?: string;
+        city_district?: string;
+      };
+    };
+    const addr = data.address;
+    if (!addr) return null;
+    return {
+      cep: addr.postcode ? formatCepBR(addr.postcode) : undefined,
+      street: addr.road,
+      number: addr.house_number,
+      neighborhood:
+        addr.suburb || addr.neighbourhood || addr.quarter || addr.city_district,
+      displayName: data.display_name,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function forwardGeocodeAddress(params: {
+  query?: string;
+  street?: string;
+  number?: string;
+  neighborhood?: string;
+  city?: string;
+  state?: string;
+  cep?: string;
+}): Promise<{ lat: number; lng: number; displayName: string } | null> {
+  const rawQuery = params.query?.trim();
+  const candidates: string[] = [];
+
+  if (rawQuery) {
+    candidates.push(rawQuery);
+  } else {
+    const streetLine = [params.street, params.number].filter(Boolean).join(', ');
+    const fullParts = [
+      streetLine,
+      params.neighborhood,
+      params.city,
+      params.state,
+      params.cep,
+      'Brasil',
+    ].filter(Boolean);
+    if (fullParts.length > 1) {
+      candidates.push(fullParts.join(', '));
+    }
+    const fallbackParts = [
+      params.street || params.neighborhood,
+      params.city,
+      params.state,
+      'Brasil',
+    ].filter(Boolean);
+    if (fallbackParts.length > 1) {
+      candidates.push(fallbackParts.join(', '));
+    }
+    if (params.cep) {
+      candidates.push(`${params.cep}, Brasil`);
+    }
+  }
+
+  for (const q of candidates) {
+    try {
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&accept-language=pt-BR&q=${encodeURIComponent(
+          q
+        )}`
+      );
+      if (!resp.ok) continue;
+      const results = (await resp.json()) as Array<{
+        lat?: string;
+        lon?: string;
+        display_name?: string;
+      }>;
+      const first = results?.[0];
+      if (!first) continue;
+      const lat = Number(first.lat);
+      const lng = Number(first.lon);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return {
+          lat,
+          lng,
+          displayName: first.display_name || q,
+        };
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return null;
+}

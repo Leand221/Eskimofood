@@ -1,0 +1,207 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Eskimó ice cream product in the EskimóFood catalog.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "category": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "price": { "type": "number" },
+        "originalPrice": { "type": "number" },
+        "discountPercent": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 1200 },
+        "isFeatured": { "type": "boolean" },
+        "isPromo": { "type": "boolean" },
+        "inStock": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "description",
+        "category",
+        "price",
+        "originalPrice",
+        "discountPercent",
+        "imageUrl",
+        "isFeatured",
+        "isPromo",
+        "inStock",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductGroup": {
+      "title": "ProductGroup",
+      "description": "Custom ice cream product group/category managed by the store manager.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "sortOrder", "active", "createdAt", "updatedAt"]
+    },
+    "DeliveryZone": {
+      "title": "DeliveryZone",
+      "description": "Delivery radius ring or neighborhood configuration for automatic fee calculation.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "neighborhoods": { "type": "array" },
+        "cepPrefixes": { "type": "array" },
+        "fee": { "type": "number" },
+        "estimatedMinutes": { "type": "number" },
+        "maxKm": { "type": "number" },
+        "color": { "type": "string", "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "neighborhoods",
+        "cepPrefixes",
+        "fee",
+        "estimatedMinutes",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer ice cream delivery order with full delivery details and payment on delivery.",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "customerWhatsapp": { "type": "string", "maxLength": 25 },
+        "addressStreet": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "addressNumber": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "addressComplement": { "type": "string", "maxLength": 100 },
+        "addressNeighborhood": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "addressCep": { "type": "string", "minLength": 8, "maxLength": 12 },
+        "recognizedZone": { "type": "string", "maxLength": 100 },
+        "locationCoords": { "type": "string", "maxLength": 60 },
+        "locationUrl": { "type": "string", "maxLength": 300 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "total": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["dinheiro", "credito", "debito", "pix"]
+        },
+        "changeFor": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "out_for_delivery", "delivered", "cancelled"]
+        },
+        "estimatedMinutes": { "type": "string", "maxLength": 30 },
+        "whatsappSent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderNumber",
+        "customerName",
+        "customerWhatsapp",
+        "addressStreet",
+        "addressNumber",
+        "addressComplement",
+        "addressNeighborhood",
+        "addressCep",
+        "recognizedZone",
+        "locationCoords",
+        "locationUrl",
+        "items",
+        "subtotal",
+        "deliveryFee",
+        "total",
+        "paymentMethod",
+        "changeFor",
+        "status",
+        "estimatedMinutes",
+        "whatsappSent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Global delivery, store map location, fuel cost and store settings managed by the store manager.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "maxLength": 80 },
+        "storeWhatsapp": { "type": "string", "maxLength": 25 },
+        "freeDeliveryThreshold": { "type": "number" },
+        "freeDeliveryMinQty": { "type": "number" },
+        "freeDeliveryNeighborhoods": { "type": "array" },
+        "defaultDeliveryFee": { "type": "number" },
+        "defaultEstimatedMinutes": { "type": "string", "maxLength": 30 },
+        "storeLat": { "type": "number" },
+        "storeLng": { "type": "number" },
+        "storeAddress": { "type": "string", "maxLength": 200 },
+        "fuelPricePerLiter": { "type": "number" },
+        "kmPerLiter": { "type": "number" },
+        "openingTime": { "type": "string", "maxLength": 5 },
+        "closingTime": { "type": "string", "maxLength": 5 },
+        "scheduleEnabled": { "type": "boolean" },
+        "manualClosed": { "type": "boolean" },
+        "closedMessage": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeName",
+        "freeDeliveryThreshold",
+        "defaultDeliveryFee",
+        "defaultEstimatedMinutes",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store manager account.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 120 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable Eskimó ice cream catalog; manager-only writes."
+    },
+    "/productGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/ProductGroup" },
+      "description": "Publicly readable product groups/categories; manager-only writes."
+    },
+    "/deliveryZones/{zoneId}": {
+      "schema": { "$ref": "#/entities/DeliveryZone" },
+      "description": "Delivery neighborhoods and fee rules; publicly readable for checkout fee calculation, manager-only writes."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing PII; guests can create pending orders, only verified managers can read/list/update/delete."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store delivery thresholds and configuration; publicly readable, manager-only writes."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Manager role registry; manager-only read/write."
+    }
+  }
+}
