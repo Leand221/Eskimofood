@@ -632,13 +632,16 @@ export function ManagerPanel({
       }
     } catch (err) {
       if (activeTab === 'whatsapp') {
+        const isAuthError = err instanceof Error && (err.message.includes('401') || err.message.includes('403') || err.message.includes('Sessão expirada'));
+        if (isAuthError) return;
+
         const msg = formatApiFailure(
           err,
           'Servidor WhatsApp (/api) indisponível nesta hospedagem.'
         );
         const isStaticMissing = err instanceof Error && err.message.includes('não está ativo');
         waConsecutiveFailuresRef.current += 1;
-        if (isStaticMissing || waConsecutiveFailuresRef.current >= 2) {
+        if (isStaticMissing || waConsecutiveFailuresRef.current >= 3) {
           setWaServerOffline(true);
           setWaOfflineReason(msg);
           setWaState((prev) => ({
