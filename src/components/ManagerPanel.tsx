@@ -108,6 +108,12 @@ interface ManagerPanelProps {
   zones: DeliveryZone[];
   hasFirestoreZones: boolean;
   settings: StoreSettings;
+  onCatalogUpdated?: (data: {
+    products?: Product[];
+    productGroups?: ProductGroup[];
+    deliveryZones?: DeliveryZone[];
+    settings?: StoreSettings;
+  }) => void;
   onExitManager: () => void;
 }
 
@@ -223,12 +229,10 @@ export function ManagerPanel({
   user,
   authReady,
   products,
-  hasFirestoreProducts,
   productGroups,
-  hasFirestoreGroups,
   zones,
-  hasFirestoreZones,
   settings,
+  onCatalogUpdated,
   onExitManager,
 }: ManagerPanelProps) {
   const [isAdminVerified, setIsAdminVerified] = useState(false);
@@ -968,20 +972,35 @@ export function ManagerPanel({
     return clean.length >= 2 ? clean : `grupo_${Date.now()}`;
   }
 
-  async function ensureDefaultGroupsSeeded(): Promise<void> {
-    if (hasFirestoreGroups) return;
-    const batch = writeBatch(db);
-    DEFAULT_PRODUCT_GROUPS.forEach((grp) => {
-      batch.set(doc(db, 'productGroups', grp.id), {
-        name: grp.name,
-        slug: grp.slug,
-        sortOrder: grp.sortOrder,
-        active: grp.active,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+  async function adminApiRequest(
+    path: string,
+    method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    body?: Record<string, unknown>
+  ) {
+    if (!user) {
+      throw new Error('Faça login como gerente primeiro.');
+    }
+    const token = await user.getIdToken();
+    const resp = await fetch(path, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-    await batch.commit();
+    const data = (await resp.json()) as {
+      error?: string;
+      products?: Product[];
+      productGroups?: ProductGroup[];
+      deliveryZones?: DeliveryZone[];
+      settings?: StoreSettings;
+    };
+    if (!resp.ok) {
+      throw new Error(data.error || 'Erro ao salvar dados no servidor.');
+    }
+    onCatalogUpdated?.(data);
+    return data;
   }
 
   async function createProductGroupByName(rawName: string): Promise<string | null> {
@@ -990,15 +1009,13 @@ export function ManagerPanel({
 
     setSavingGroup(true);
     try {
-      await ensureDefaultGroupsSeeded();
-
       if (editingGroup) {
-        await updateDoc(doc(db, 'productGroups', editingGroup.id), {
+        await adminApiRequest('/api/admin/product-groups', 'POST', {
+          id: editingGroup.id,
           name: cleanName,
           slug: editingGroup.slug,
           sortOrder: editingGroup.sortOrder,
           active: true,
-          updatedAt: serverTimestamp(),
         });
         setCatalogNotice(`Grupo "${cleanName}" atualizado!`);
         setEditingGroup(null);
@@ -1007,26 +1024,18 @@ export function ManagerPanel({
         return editingGroup.slug;
       }
 
-      let slug = slugifyGroupName(cleanName);
-      if (productGroups.some((g) => g.slug === slug)) {
-        slug = `${slug.slice(0, 44)}_${Math.floor(100 + Math.random() * 900)}`;
-      }
-      const nextSort =
-        productGroups.reduce((max, g) => Math.max(max, g.sortOrder || 0), 0) + 1;
-      await setDoc(doc(db, 'productGroups', slug), {
+      const saved = await adminApiRequest('/api/admin/product-groups', 'POST', {
         name: cleanName,
-        slug,
-        sortOrder: nextSort,
-        active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
+      const created = saved.productGroups?.find((g) => g.name === cleanName);
       setCatalogNotice(`Grupo "${cleanName}" criado!`);
       setGroupNameInput('');
       setShowGroupBar(false);
-      return slug;
+      return created?.slug || slugifyGroupName(cleanName);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'productGroups');
+      setCatalogNotice(
+        error instanceof Error ? error.message : 'Erro ao salvar grupo.'
+      );
       return null;
     } finally {
       setSavingGroup(false);
@@ -1040,14 +1049,18 @@ export function ManagerPanel({
 
   async function handleDeleteGroup(group: ProductGroup) {
     try {
-      await ensureDefaultGroupsSeeded();
-      await deleteDoc(doc(db, 'productGroups', group.id));
+      await adminApiRequest(
+        `/api/admin/product-groups/${encodeURIComponent(group.id)}`,
+        'DELETE'
+      );
       if (selectedGroupFilter === group.slug) {
         setSelectedGroupFilter('all');
       }
       setCatalogNotice(`Grupo "${group.name}" removido.`);
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `productGroups/${group.id}`);
+      setCatalogNotice(
+        error instanceof Error ? error.message : 'Erro ao remover grupo.'
+      );
     }
   }
 
@@ -1104,44 +1117,26 @@ export function ManagerPanel({
         : 0;
 
     setSavingProduct(true);
-    const id = editingProduct ? editingProduct.id : doc(collection(db, 'products')).id;
-    const ref = doc(db, 'products', id);
-
     try {
-      if (editingProduct && hasFirestoreProducts) {
-        await updateDoc(ref, {
-          name: prodName.trim().slice(0, 100),
-          description: prodDesc.trim().slice(0, 400),
-          category: prodCat,
-          price: Number(priceNum.toFixed(2)),
-          originalPrice: Number(origNum.toFixed(2)),
-          discountPercent: discountPct,
-          imageUrl: prodImageUrl.trim().slice(0, 1200) || PRODUCT_IMAGES.eskimoChocolate,
-          isFeatured: prodFeatured,
-          isPromo: prodPromo || discountPct > 0,
-          inStock: prodInStock,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(ref, {
-          name: prodName.trim().slice(0, 100),
-          description: prodDesc.trim().slice(0, 400),
-          category: prodCat,
-          price: Number(priceNum.toFixed(2)),
-          originalPrice: Number(origNum.toFixed(2)),
-          discountPercent: discountPct,
-          imageUrl: prodImageUrl.trim().slice(0, 1200) || PRODUCT_IMAGES.eskimoChocolate,
-          isFeatured: prodFeatured,
-          isPromo: prodPromo || discountPct > 0,
-          inStock: prodInStock,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      await adminApiRequest('/api/admin/products', 'POST', {
+        id: editingProduct?.id,
+        name: prodName.trim().slice(0, 100),
+        description: prodDesc.trim().slice(0, 400),
+        category: prodCat,
+        price: Number(priceNum.toFixed(2)),
+        originalPrice: Number(origNum.toFixed(2)),
+        discountPercent: discountPct,
+        imageUrl: prodImageUrl.trim().slice(0, 1200) || PRODUCT_IMAGES.eskimoChocolate,
+        isFeatured: prodFeatured,
+        isPromo: prodPromo || discountPct > 0,
+        inStock: prodInStock,
+      });
       setCatalogNotice(`Produto "${prodName.trim()}" salvo!`);
       setShowProductForm(false);
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `products/${id}`);
+      setCatalogNotice(
+        error instanceof Error ? error.message : 'Erro ao salvar produto.'
+      );
     } finally {
       setSavingProduct(false);
     }
@@ -1157,7 +1152,6 @@ export function ManagerPanel({
     >
   ) {
     setSavingInlineId(prod.id);
-    const ref = doc(db, 'products', prod.id);
     const nextPrice = updates.price ?? prod.price;
     const nextOrigRaw = updates.originalPrice ?? prod.originalPrice;
     const nextOrig = nextOrigRaw >= nextPrice ? nextOrigRaw : nextPrice;
@@ -1167,8 +1161,10 @@ export function ManagerPanel({
         : 0;
 
     try {
-      if (hasFirestoreProducts) {
-        await updateDoc(ref, {
+      await adminApiRequest(
+        `/api/admin/products/${encodeURIComponent(prod.id)}`,
+        'PATCH',
+        {
           price: Number(nextPrice.toFixed(2)),
           originalPrice: Number(nextOrig.toFixed(2)),
           discountPercent: updates.discountPercent ?? nextDiscount,
@@ -1178,34 +1174,17 @@ export function ManagerPanel({
               ? updates.isPromo
               : prod.isPromo || nextDiscount > 0,
           inStock: updates.inStock ?? prod.inStock,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(ref, {
-          name: prod.name.slice(0, 100),
-          description: prod.description.slice(0, 400),
-          category: prod.category,
-          price: Number(nextPrice.toFixed(2)),
-          originalPrice: Number(nextOrig.toFixed(2)),
-          discountPercent: updates.discountPercent ?? nextDiscount,
-          imageUrl: prod.imageUrl.slice(0, 1200),
-          isFeatured: updates.isFeatured ?? prod.isFeatured,
-          isPromo:
-            updates.isPromo !== undefined
-              ? updates.isPromo
-              : prod.isPromo || nextDiscount > 0,
-          inStock: updates.inStock ?? prod.inStock,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+        }
+      );
       setInlinePriceDrafts((prev) => {
         const copy = { ...prev };
         delete copy[prod.id];
         return copy;
       });
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `products/${prod.id}`);
+      setCatalogNotice(
+        error instanceof Error ? error.message : 'Erro ao atualizar produto.'
+      );
     } finally {
       setSavingInlineId(null);
     }
@@ -1228,73 +1207,37 @@ export function ManagerPanel({
 
   async function handleDeleteProduct(productId: string) {
     try {
-      await deleteDoc(doc(db, 'products', productId));
+      await adminApiRequest(
+        `/api/admin/products/${encodeURIComponent(productId)}`,
+        'DELETE'
+      );
+      setCatalogNotice('Produto removido.');
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+      setCatalogNotice(
+        error instanceof Error ? error.message : 'Erro ao remover produto.'
+      );
     }
   }
 
   async function handleImportDefaultCatalog() {
-    const batch = writeBatch(db);
-    DEFAULT_PRODUCTS.slice(0, 10).forEach((item) => {
-      batch.set(doc(db, 'products', item.id), {
-        name: item.name,
-        description: item.description,
-        category: item.category,
-        price: item.price,
-        originalPrice: item.originalPrice,
-        discountPercent: item.discountPercent,
-        imageUrl: item.imageUrl,
-        isFeatured: item.isFeatured,
-        isPromo: item.isPromo,
-        inStock: item.inStock,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
-    DEFAULT_PRODUCT_GROUPS.forEach((grp) => {
-      batch.set(doc(db, 'productGroups', grp.id), {
-        name: grp.name,
-        slug: grp.slug,
-        sortOrder: grp.sortOrder,
-        active: grp.active,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    });
     try {
-      await batch.commit();
-      setCatalogNotice('Catálogo e grupos iniciais importados!');
+      await adminApiRequest('/api/admin/catalog/import-defaults', 'POST');
+      setCatalogNotice('Catálogo e grupos iniciais restaurados!');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'products');
+      setCatalogNotice(
+        error instanceof Error ? error.message : 'Erro ao restaurar catálogo.'
+      );
     }
-  }
-
-  async function ensureDefaultZonesSeeded(): Promise<void> {
-    if (hasFirestoreZones) return;
-    const batch = writeBatch(db);
-    DEFAULT_DELIVERY_ZONES.forEach((z) => {
-      batch.set(doc(db, 'deliveryZones', z.id), {
-        name: z.name,
-        neighborhoods: z.neighborhoods,
-        cepPrefixes: z.cepPrefixes,
-        maxKm: z.maxKm ?? 0,
-        color: z.color || RADIUS_COLOR_PALETTE[0],
-        fee: z.fee,
-        estimatedMinutes: z.estimatedMinutes,
-        active: z.active,
-        updatedAt: serverTimestamp(),
-      });
-    });
-    await batch.commit();
   }
 
   async function handleImportDefaultZones() {
     try {
-      await ensureDefaultZonesSeeded();
-      setDeliveryNotice('Raios padrão (1 km R$ 5 / 3 km R$ 7 / 5 km R$ 10) importados!');
+      await adminApiRequest('/api/admin/delivery-zones/import-defaults', 'POST');
+      setDeliveryNotice('Raios padrão (1 km R$ 5 / 3 km R$ 7 / 5 km R$ 10) restaurados!');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'deliveryZones');
+      setDeliveryNotice(
+        error instanceof Error ? error.message : 'Erro ao restaurar raios.'
+      );
     }
   }
 
@@ -1435,44 +1378,28 @@ export function ManagerPanel({
       .filter(Boolean)
       .slice(0, 15);
 
-    const id = editingZoneId || doc(collection(db, 'deliveryZones')).id;
-
     try {
-      if (!hasFirestoreZones && !editingZoneId) {
-        await ensureDefaultZonesSeeded();
-      }
-
-      if (editingZoneId && hasFirestoreZones) {
-        await updateDoc(doc(db, 'deliveryZones', editingZoneId), {
-          name: finalName,
-          neighborhoods,
-          cepPrefixes,
-          maxKm: Number(kmNum.toFixed(2)),
-          color: zoneColor.slice(0, 20),
-          fee: Number(feeNum.toFixed(2)),
-          estimatedMinutes: minNum,
-          active: true,
-          updatedAt: serverTimestamp(),
-        });
-        setDeliveryNotice(`Raio "${finalName}" atualizado no mapa!`);
-      } else {
-        await setDoc(doc(db, 'deliveryZones', id), {
-          name: finalName,
-          neighborhoods,
-          cepPrefixes,
-          maxKm: Number(kmNum.toFixed(2)),
-          color: zoneColor.slice(0, 20),
-          fee: Number(feeNum.toFixed(2)),
-          estimatedMinutes: minNum,
-          active: true,
-          updatedAt: serverTimestamp(),
-        });
-        setDeliveryNotice(`Raio "${finalName}" adicionado ao mapa!`);
-      }
-
+      await adminApiRequest('/api/admin/delivery-zones', 'POST', {
+        id: editingZoneId || undefined,
+        name: finalName,
+        neighborhoods,
+        cepPrefixes,
+        maxKm: Number(kmNum.toFixed(2)),
+        color: zoneColor.slice(0, 20),
+        fee: Number(feeNum.toFixed(2)),
+        estimatedMinutes: minNum,
+        active: true,
+      });
+      setDeliveryNotice(
+        editingZoneId
+          ? `Raio "${finalName}" atualizado no mapa!`
+          : `Raio "${finalName}" adicionado ao mapa!`
+      );
       resetRadiusForm();
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `deliveryZones/${id}`);
+      setDeliveryNotice(
+        error instanceof Error ? error.message : 'Erro ao salvar raio.'
+      );
     } finally {
       setSavingZone(false);
     }
@@ -1480,26 +1407,32 @@ export function ManagerPanel({
 
   async function handleToggleZoneActive(zone: DeliveryZone) {
     try {
-      await ensureDefaultZonesSeeded();
-      await updateDoc(doc(db, 'deliveryZones', zone.id), {
-        active: !zone.active,
-        updatedAt: serverTimestamp(),
-      });
+      await adminApiRequest(
+        `/api/admin/delivery-zones/${encodeURIComponent(zone.id)}`,
+        'PATCH',
+        { active: !zone.active }
+      );
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `deliveryZones/${zone.id}`);
+      setDeliveryNotice(
+        error instanceof Error ? error.message : 'Erro ao alterar raio.'
+      );
     }
   }
 
   async function handleDeleteZone(zoneId: string) {
     try {
-      await ensureDefaultZonesSeeded();
-      await deleteDoc(doc(db, 'deliveryZones', zoneId));
+      await adminApiRequest(
+        `/api/admin/delivery-zones/${encodeURIComponent(zoneId)}`,
+        'DELETE'
+      );
       if (editingZoneId === zoneId) {
         resetRadiusForm();
       }
       setDeliveryNotice('Raio removido do mapa.');
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `deliveryZones/${zoneId}`);
+      setDeliveryNotice(
+        error instanceof Error ? error.message : 'Erro ao remover raio.'
+      );
     }
   }
 
@@ -1554,7 +1487,6 @@ export function ManagerPanel({
           ? overrides.manualClosed
           : Boolean(manualClosedInput),
       closedMessage: closedMessageInput.trim().slice(0, 160),
-      updatedAt: serverTimestamp(),
     };
   }
 
@@ -1565,11 +1497,14 @@ export function ManagerPanel({
     setHoursNotice('');
 
     try {
-      await setDoc(doc(db, 'settings', 'store'), buildSettingsPayload());
+      await adminApiRequest('/api/admin/settings', 'PUT', buildSettingsPayload());
       setDeliveryNotice('Localização da loja, cálculo da gasolina e regras salvos!');
       setHoursNotice('Horário de funcionamento e status da loja salvos!');
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'settings/store');
+      const msg =
+        error instanceof Error ? error.message : 'Erro ao salvar configurações.';
+      setDeliveryNotice(msg);
+      setHoursNotice(msg);
     } finally {
       setSavingSettings(false);
     }
@@ -1582,8 +1517,9 @@ export function ManagerPanel({
     setManualClosedInput(nextClosed);
 
     try {
-      await setDoc(
-        doc(db, 'settings', 'store'),
+      await adminApiRequest(
+        '/api/admin/settings',
+        'PUT',
         buildSettingsPayload({ manualClosed: nextClosed })
       );
       setOrderNotice({
@@ -1599,7 +1535,9 @@ export function ManagerPanel({
       );
     } catch (error) {
       setManualClosedInput(!nextClosed);
-      handleFirestoreError(error, OperationType.WRITE, 'settings/store');
+      setHoursNotice(
+        error instanceof Error ? error.message : 'Erro ao alterar status da loja.'
+      );
     } finally {
       setTogglingStoreOpen(false);
     }
@@ -2513,13 +2451,13 @@ export function ManagerPanel({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {!hasFirestoreProducts && (
+                  {products.length === 0 && (
                     <button
                       type="button"
                       onClick={handleImportDefaultCatalog}
                       className="px-4 py-2 bg-yellow-400 hover:bg-yellow-500 text-red-950 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      Importar Catálogo Inicial
+                      Restaurar Catálogo Inicial
                     </button>
                   )}
                   <button
@@ -2903,16 +2841,14 @@ export function ManagerPanel({
                                     <Edit3 className="w-3.5 h-3.5" />
                                     Editar
                                   </button>
-                                  {hasFirestoreProducts && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteProduct(prod.id)}
-                                      className="p-1.5 text-neutral-500 hover:text-red-600 rounded-lg hover:bg-neutral-100 cursor-pointer"
-                                      aria-label={`Remover ${prod.name}`}
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteProduct(prod.id)}
+                                    className="p-1.5 text-neutral-500 hover:text-red-600 rounded-lg hover:bg-neutral-100 cursor-pointer"
+                                    aria-label={`Remover ${prod.name}`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
                                 </div>
                               </td>
                             </tr>
@@ -2948,13 +2884,13 @@ export function ManagerPanel({
                       Defina o ponto da sorveteria no mapa, adicione raios circulares por km e calcule sua média de combustível por quilômetro.
                     </p>
                   </div>
-                  {!hasFirestoreZones && (
+                  {zones.length === 0 && (
                     <button
                       type="button"
                       onClick={handleImportDefaultZones}
                       className="px-4 py-2 bg-yellow-400 hover:bg-yellow-500 text-red-950 text-xs font-bold rounded-lg cursor-pointer whitespace-nowrap"
                     >
-                      Importar Raios Exemplo (1km / 3km / 5km)
+                      Restaurar Raios Exemplo (1km / 3km / 5km)
                     </button>
                   )}
                 </div>

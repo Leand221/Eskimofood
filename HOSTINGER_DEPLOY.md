@@ -37,12 +37,18 @@ Ideal se você estiver usando hospedagem web padrão sem Node.js ativo.
 
 ---
 
-## 3. Passo único no Firebase (Login do Gerente em qualquer domínio e computador)
+## 3. O que fica no Firebase vs. no Servidor
 
-O painel `#gerente` usa autenticação **somente por E-mail e Senha**, por isso funciona em **qualquer domínio da Hostinger e em qualquer computador**, sem erro de domínio não autorizado (`auth/unauthorized-domain`):
+- **Firebase Firestore:** apenas os **pedidos (`orders`)** — com recebimento ao vivo, alerta sonoro no painel `#gerente` e exclusão automática após 24 horas.
+- **Servidor da Hostinger (`data/store.json`):** produtos, grupos, preços, raios de entrega, horários e regras de entrega grátis (zero consumo de leitura/escrita do catálogo no Firebase).
+
+## 4. Passo único no Firebase (Login do Gerente em qualquer domínio e computador)
+
+O painel `#gerente` usa login **somente por E-mail e Senha** (`leandguitar22@gmail.com` já vem preenchido), sem depender de `Authorized domains` (funciona em qualquer domínio da Hostinger e em qualquer computador):
 
 1. Abra o [Firebase Console](https://console.firebase.google.com/) no projeto **`gen-lang-client-0090326045`**.
 2. Vá em **Authentication** → **Sign-in method**.
-3. Clique em **Add new provider** (ou edite **E-mail/senha / Email/Password**) e marque **Ativar** (não é necessário ativar link sem senha).
-4. Ao abrir `#gerente` no site, clique em **Definir Senha** (se o e-mail `leandguitar22@gmail.com` já foi usado antes) ou **1º Acesso** para criar sua senha e confirmar o e-mail uma única vez.
+3. Clique em **E-mail/senha (Email/Password)** e marque **Ativar**.
+4. Ao abrir `#gerente` no site, clique em **Definir Senha** (ou **1º Acesso** se ainda não criou conta) para cadastrar sua senha com segurança e confirmar o e-mail uma única vez.
+
 

@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
 import {
   ArrowRight,
   CheckCircle2,
@@ -30,7 +29,7 @@ import {
   DEFAULT_STORE_SETTINGS,
 } from './data/catalog';
 import { formatBRL, getFreeDeliverySummary, getStoreOpenStatus } from './lib/delivery';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth } from './lib/firebase';
 import type {
   CartItem,
   DeliveryZone,
@@ -54,9 +53,13 @@ export default function App() {
   const [viewMode, setViewMode] = useState<'store' | 'manager'>(() =>
     shouldStartInManager() ? 'manager' : 'store'
   );
-  const [firestoreProducts, setFirestoreProducts] = useState<Product[]>([]);
-  const [firestoreGroups, setFirestoreGroups] = useState<ProductGroup[]>([]);
-  const [firestoreZones, setFirestoreZones] = useState<DeliveryZone[]>([]);
+  const [catalogProducts, setCatalogProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
+  const [catalogGroups, setCatalogGroups] = useState<ProductGroup[]>(
+    DEFAULT_PRODUCT_GROUPS
+  );
+  const [catalogZones, setCatalogZones] = useState<DeliveryZone[]>(
+    DEFAULT_DELIVERY_ZONES
+  );
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(
     DEFAULT_STORE_SETTINGS
   );
@@ -126,80 +129,52 @@ export default function App() {
     };
   }, []);
 
+  const applyCatalogSnapshot = useCallback(
+    (data: {
+      products?: Product[];
+      productGroups?: ProductGroup[];
+      deliveryZones?: DeliveryZone[];
+      settings?: StoreSettings;
+    }) => {
+      if (Array.isArray(data.products)) setCatalogProducts(data.products);
+      if (Array.isArray(data.productGroups)) {
+        setCatalogGroups(
+          [...data.productGroups].sort(
+            (a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)
+          )
+        );
+      }
+      if (Array.isArray(data.deliveryZones)) setCatalogZones(data.deliveryZones);
+      if (data.settings && typeof data.settings === 'object') {
+        setStoreSettings(data.settings);
+      }
+    },
+    []
+  );
+
+  const fetchCatalog = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/catalog');
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        products?: Product[];
+        productGroups?: ProductGroup[];
+        deliveryZones?: DeliveryZone[];
+        settings?: StoreSettings;
+      };
+      applyCatalogSnapshot(data);
+    } catch {
+      // Keep default/current state if backend is momentarily unreachable
+    }
+  }, [applyCatalogSnapshot]);
+
   useEffect(() => {
-    const productsQuery = query(collection(db, 'products'), limit(100));
-    const unsubProducts = onSnapshot(
-      productsQuery,
-      (snap) => {
-        const list: Product[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Product, 'id'>),
-        }));
-        setFirestoreProducts(list);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'products');
-      }
-    );
+    void fetchCatalog();
+  }, [fetchCatalog, viewMode]);
 
-    const groupsQuery = query(collection(db, 'productGroups'), limit(50));
-    const unsubGroups = onSnapshot(
-      groupsQuery,
-      (snap) => {
-        const list: ProductGroup[] = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<ProductGroup, 'id'>),
-          }))
-          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        setFirestoreGroups(list);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'productGroups');
-      }
-    );
-
-    const zonesQuery = query(collection(db, 'deliveryZones'), limit(50));
-    const unsubZones = onSnapshot(
-      zonesQuery,
-      (snap) => {
-        const list: DeliveryZone[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<DeliveryZone, 'id'>),
-        }));
-        setFirestoreZones(list);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'deliveryZones');
-      }
-    );
-
-    const unsubSettings = onSnapshot(
-      doc(db, 'settings', 'store'),
-      (snap) => {
-        if (snap.exists()) {
-          setStoreSettings(snap.data() as StoreSettings);
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, 'settings/store');
-      }
-    );
-
-    return () => {
-      unsubProducts();
-      unsubGroups();
-      unsubZones();
-      unsubSettings();
-    };
-  }, []);
-
-  const hasFirestoreProducts = firestoreProducts.length > 0;
-  const hasFirestoreGroups = firestoreGroups.length > 0;
-  const hasFirestoreZones = firestoreZones.length > 0;
-  const products = hasFirestoreProducts ? firestoreProducts : DEFAULT_PRODUCTS;
-  const productGroups = hasFirestoreGroups ? firestoreGroups : DEFAULT_PRODUCT_GROUPS;
-  const zones = hasFirestoreZones ? firestoreZones : DEFAULT_DELIVERY_ZONES;
+  const products = catalogProducts;
+  const productGroups = catalogGroups;
+  const zones = catalogZones;
 
   const groupLabelMap = useMemo(() => {
     const map: Record<string, string> = { ...CATEGORY_LABELS };
@@ -397,12 +372,13 @@ export default function App() {
               user={user}
               authReady={authReady}
               products={products}
-              hasFirestoreProducts={hasFirestoreProducts}
+              hasFirestoreProducts={true}
               productGroups={productGroups}
-              hasFirestoreGroups={hasFirestoreGroups}
+              hasFirestoreGroups={true}
               zones={zones}
-              hasFirestoreZones={hasFirestoreZones}
+              hasFirestoreZones={true}
               settings={storeSettings}
+              onCatalogUpdated={applyCatalogSnapshot}
               onExitManager={exitManagerPortal}
             />
           </main>

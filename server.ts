@@ -6,6 +6,14 @@ import dotenv from 'dotenv';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import * as baileys from '@whiskeysockets/baileys';
+import {
+  readLocalStore,
+  resetCatalogDefaults,
+  resetZonesDefaults,
+  sanitizeId,
+  sanitizeImageUrl,
+  writeLocalStore,
+} from './server/localStore.ts';
 
 dotenv.config();
 
@@ -567,6 +575,365 @@ app.get('/api/store/whatsapp-number', (_req, res) => {
   res.json({
     phoneNumber: waState.status === 'connected' ? waState.phoneNumber : null,
   });
+});
+
+// --- Local Server Store API (Only Orders go to Firebase Firestore) ---
+app.get('/api/catalog', (_req, res) => {
+  const data = readLocalStore();
+  res.json(data);
+});
+
+app.post('/api/admin/product-groups', requireManager, (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const name = String(body.name || '').trim().slice(0, 60);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Nome do grupo deve ter pelo menos 2 caracteres.' });
+    return;
+  }
+  const store = readLocalStore();
+  const idInput = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : '';
+  const slugInput = typeof body.slug === 'string' && body.slug.trim() ? body.slug.trim() : '';
+  const rawSlug = (slugInput || name)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 50);
+
+  const existingIdx = idInput
+    ? store.productGroups.findIndex((g) => g.id === idInput)
+    : -1;
+
+  if (existingIdx >= 0) {
+    const existing = store.productGroups[existingIdx];
+    store.productGroups[existingIdx] = {
+      ...existing,
+      name,
+      active: body.active !== undefined ? Boolean(body.active) : existing.active,
+      sortOrder:
+        typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+          ? Math.max(0, Math.min(1000, Math.floor(body.sortOrder)))
+          : existing.sortOrder,
+    };
+  } else {
+    let slug = rawSlug.length >= 2 ? rawSlug : `grupo_${Date.now()}`;
+    if (store.productGroups.some((g) => g.slug === slug)) {
+      slug = `${slug.slice(0, 44)}_${Math.floor(100 + Math.random() * 900)}`;
+    }
+    const nextSort =
+      store.productGroups.reduce((max, g) => Math.max(max, g.sortOrder || 0), 0) + 1;
+    store.productGroups.push({
+      id: sanitizeId(idInput || slug, 'grp'),
+      name,
+      slug,
+      sortOrder: nextSort,
+      active: true,
+    });
+  }
+
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.delete('/api/admin/product-groups/:id', requireManager, (req, res) => {
+  const id = sanitizeId(req.params.id, 'grp');
+  const store = readLocalStore();
+  store.productGroups = store.productGroups.filter((g) => g.id !== id);
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.post('/api/admin/products', requireManager, (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const name = String(body.name || '').trim().slice(0, 100);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Nome do produto deve ter pelo menos 2 caracteres.' });
+    return;
+  }
+  const price = Math.max(0, Math.min(10000, Number(body.price) || 0));
+  const origRaw = Number(body.originalPrice);
+  const originalPrice =
+    Number.isFinite(origRaw) && origRaw >= price ? Math.min(10000, origRaw) : price;
+  const discountPercent =
+    originalPrice > price
+      ? Math.min(95, Math.round(((originalPrice - price) / originalPrice) * 100))
+      : 0;
+  const fallbackImage = '/src/assets/images/product_eskimo_chocolate_1797812883280.jpg';
+  const imageUrl = sanitizeImageUrl(body.imageUrl, fallbackImage);
+
+  const store = readLocalStore();
+  const id =
+    typeof body.id === 'string' && body.id.trim()
+      ? sanitizeId(body.id, 'prod')
+      : sanitizeId(`prod_${Date.now()}_${Math.floor(Math.random() * 1000)}`, 'prod');
+
+  const item = {
+    id,
+    name,
+    description: String(body.description || '').trim().slice(0, 400),
+    category: String(body.category || store.productGroups[0]?.slug || 'classicos')
+      .trim()
+      .slice(0, 60),
+    price: Number(price.toFixed(2)),
+    originalPrice: Number(originalPrice.toFixed(2)),
+    discountPercent,
+    imageUrl,
+    isFeatured: Boolean(body.isFeatured),
+    isPromo: Boolean(body.isPromo) || discountPercent > 0,
+    inStock: body.inStock !== false,
+  };
+
+  const idx = store.products.findIndex((p) => p.id === id);
+  if (idx >= 0) {
+    store.products[idx] = item;
+  } else {
+    store.products.unshift(item);
+  }
+
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.patch('/api/admin/products/:id', requireManager, (req, res) => {
+  const id = sanitizeId(req.params.id, 'prod');
+  const body = (req.body || {}) as Record<string, unknown>;
+  const store = readLocalStore();
+  const idx = store.products.findIndex((p) => p.id === id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Produto não encontrado.' });
+    return;
+  }
+  const current = store.products[idx];
+  const nextPrice =
+    body.price !== undefined
+      ? Math.max(0, Math.min(10000, Number(body.price) || 0))
+      : current.price;
+  const nextOrigRaw =
+    body.originalPrice !== undefined
+      ? Math.max(0, Math.min(10000, Number(body.originalPrice) || 0))
+      : current.originalPrice;
+  const nextOrig = nextOrigRaw >= nextPrice ? nextOrigRaw : nextPrice;
+  const nextDiscount =
+    nextOrig > nextPrice
+      ? Math.min(95, Math.round(((nextOrig - nextPrice) / nextOrig) * 100))
+      : 0;
+
+  store.products[idx] = {
+    ...current,
+    price: Number(nextPrice.toFixed(2)),
+    originalPrice: Number(nextOrig.toFixed(2)),
+    discountPercent:
+      typeof body.discountPercent === 'number' && Number.isFinite(body.discountPercent)
+        ? Math.max(0, Math.min(95, Math.round(body.discountPercent)))
+        : nextDiscount,
+    isFeatured:
+      body.isFeatured !== undefined ? Boolean(body.isFeatured) : current.isFeatured,
+    isPromo:
+      body.isPromo !== undefined
+        ? Boolean(body.isPromo)
+        : current.isPromo || nextDiscount > 0,
+    inStock: body.inStock !== undefined ? Boolean(body.inStock) : current.inStock,
+  };
+
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.delete('/api/admin/products/:id', requireManager, (req, res) => {
+  const id = sanitizeId(req.params.id, 'prod');
+  const store = readLocalStore();
+  store.products = store.products.filter((p) => p.id !== id);
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.post('/api/admin/catalog/import-defaults', requireManager, (_req, res) => {
+  const store = readLocalStore();
+  const defaults = resetCatalogDefaults();
+  store.products = defaults.products;
+  store.productGroups = defaults.productGroups;
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.post('/api/admin/delivery-zones', requireManager, (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const name = String(body.name || '').trim().slice(0, 80);
+  if (name.length < 2) {
+    res.status(400).json({ error: 'Nome da zona/raio inválido.' });
+    return;
+  }
+  const store = readLocalStore();
+  const id =
+    typeof body.id === 'string' && body.id.trim()
+      ? sanitizeId(body.id, 'zone')
+      : sanitizeId(`radius_${Date.now()}_${Math.floor(Math.random() * 1000)}`, 'zone');
+
+  const neighborhoods = Array.isArray(body.neighborhoods)
+    ? body.neighborhoods
+        .map((n) => String(n || '').trim().slice(0, 80))
+        .filter(Boolean)
+        .slice(0, 25)
+    : [];
+  const cepPrefixes = Array.isArray(body.cepPrefixes)
+    ? body.cepPrefixes
+        .map((c) => String(c || '').replace(/\D/g, '').slice(0, 12))
+        .filter(Boolean)
+        .slice(0, 15)
+    : [];
+
+  const maxKmRaw = Number(body.maxKm);
+  const zone = {
+    id,
+    name,
+    neighborhoods,
+    cepPrefixes,
+    maxKm:
+      Number.isFinite(maxKmRaw) && maxKmRaw >= 0
+        ? Math.min(200, Number(maxKmRaw.toFixed(2)))
+        : undefined,
+    color: String(body.color || '#dc2626').slice(0, 20),
+    fee: Number(Math.max(0, Math.min(500, Number(body.fee) || 0)).toFixed(2)),
+    estimatedMinutes: Math.max(
+      5,
+      Math.min(180, Math.round(Number(body.estimatedMinutes) || 25))
+    ),
+    active: body.active !== false,
+  };
+
+  const idx = store.deliveryZones.findIndex((z) => z.id === id);
+  if (idx >= 0) {
+    store.deliveryZones[idx] = zone;
+  } else {
+    store.deliveryZones.push(zone);
+  }
+
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.patch('/api/admin/delivery-zones/:id', requireManager, (req, res) => {
+  const id = sanitizeId(req.params.id, 'zone');
+  const body = (req.body || {}) as Record<string, unknown>;
+  const store = readLocalStore();
+  const idx = store.deliveryZones.findIndex((z) => z.id === id);
+  if (idx < 0) {
+    res.status(404).json({ error: 'Raio não encontrado.' });
+    return;
+  }
+  store.deliveryZones[idx] = {
+    ...store.deliveryZones[idx],
+    active:
+      body.active !== undefined
+        ? Boolean(body.active)
+        : store.deliveryZones[idx].active,
+  };
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.delete('/api/admin/delivery-zones/:id', requireManager, (req, res) => {
+  const id = sanitizeId(req.params.id, 'zone');
+  const store = readLocalStore();
+  store.deliveryZones = store.deliveryZones.filter((z) => z.id !== id);
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.post('/api/admin/delivery-zones/import-defaults', requireManager, (_req, res) => {
+  const store = readLocalStore();
+  store.deliveryZones = resetZonesDefaults();
+  const saved = writeLocalStore(store);
+  res.json(saved);
+});
+
+app.put('/api/admin/settings', requireManager, (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const store = readLocalStore();
+  const cur = store.settings;
+
+  const cleanTime = (val: unknown, fallback: string) => {
+    if (typeof val !== 'string') return fallback;
+    const t = val.trim();
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : fallback;
+  };
+
+  const freeNb = Array.isArray(body.freeDeliveryNeighborhoods)
+    ? body.freeDeliveryNeighborhoods
+        .map((n) => String(n || '').trim().slice(0, 80))
+        .filter((n) => n.length >= 2)
+        .slice(0, 25)
+    : cur.freeDeliveryNeighborhoods || [];
+
+  const latVal = body.storeLat;
+  const lngVal = body.storeLng;
+
+  store.settings = {
+    storeName: String(body.storeName || cur.storeName || 'EskimóFood')
+      .trim()
+      .slice(0, 80),
+    storeWhatsapp:
+      body.storeWhatsapp !== undefined
+        ? String(body.storeWhatsapp || '').trim().slice(0, 25)
+        : cur.storeWhatsapp || '',
+    freeDeliveryThreshold: Math.max(
+      0,
+      Math.min(10000, Number(body.freeDeliveryThreshold ?? cur.freeDeliveryThreshold) || 0)
+    ),
+    freeDeliveryMinQty: Math.max(
+      0,
+      Math.min(1000, Math.floor(Number(body.freeDeliveryMinQty ?? cur.freeDeliveryMinQty) || 0))
+    ),
+    freeDeliveryNeighborhoods: freeNb,
+    defaultDeliveryFee: Math.max(
+      0,
+      Math.min(500, Number(body.defaultDeliveryFee ?? cur.defaultDeliveryFee) || 0)
+    ),
+    defaultEstimatedMinutes:
+      String(body.defaultEstimatedMinutes || cur.defaultEstimatedMinutes || '30–45 min')
+        .trim()
+        .slice(0, 30),
+    storeLat:
+      latVal === null
+        ? null
+        : typeof latVal === 'number' && Number.isFinite(latVal) && latVal >= -90 && latVal <= 90
+          ? latVal
+          : cur.storeLat ?? null,
+    storeLng:
+      lngVal === null
+        ? null
+        : typeof lngVal === 'number' && Number.isFinite(lngVal) && lngVal >= -180 && lngVal <= 180
+          ? lngVal
+          : cur.storeLng ?? null,
+    storeAddress:
+      body.storeAddress !== undefined
+        ? String(body.storeAddress || '').trim().slice(0, 200)
+        : cur.storeAddress || '',
+    fuelPricePerLiter: Number(
+      Math.max(0, Math.min(100, Number(body.fuelPricePerLiter ?? cur.fuelPricePerLiter) || 0)).toFixed(2)
+    ),
+    kmPerLiter: Number(
+      Math.max(0, Math.min(200, Number(body.kmPerLiter ?? cur.kmPerLiter) || 0)).toFixed(2)
+    ),
+    openingTime: cleanTime(body.openingTime, cur.openingTime || '09:00'),
+    closingTime: cleanTime(body.closingTime, cur.closingTime || '22:00'),
+    scheduleEnabled:
+      body.scheduleEnabled !== undefined
+        ? Boolean(body.scheduleEnabled)
+        : cur.scheduleEnabled ?? true,
+    manualClosed:
+      body.manualClosed !== undefined
+        ? Boolean(body.manualClosed)
+        : cur.manualClosed === true,
+    closedMessage:
+      body.closedMessage !== undefined
+        ? String(body.closedMessage || '').trim().slice(0, 160)
+        : cur.closedMessage || '',
+  };
+
+  const saved = writeLocalStore(store);
+  res.json(saved);
 });
 
 app.get('/api/whatsapp/status', requireManager, (_req, res) => {
