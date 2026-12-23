@@ -9,7 +9,7 @@ import * as baileys from '@whiskeysockets/baileys';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const AUTH_DIR = path.resolve(process.cwd(), 'whatsapp-auth');
 const FIREBASE_CONFIG_PATH = path.resolve(process.cwd(), 'firebase-applet-config.json');
 
@@ -556,6 +556,7 @@ function formatReceiptMessage(body: SendReceiptBody): string {
 
 // --- Express App ---
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/health', (_req, res) => {
@@ -779,7 +780,15 @@ app.post('/api/whatsapp/send-status', requireManager, async (req, res) => {
 });
 
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const hasBuiltDist = fs.existsSync(path.join(distDir, 'index.html'));
+  const isDevCommand =
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.env.DISABLE_HMR === 'true';
+  const useProductionAssets =
+    process.env.NODE_ENV === 'production' || (!isDevCommand && hasBuiltDist);
+
+  if (!useProductionAssets) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -787,7 +796,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'Endpoint da API não encontrado.' });
+    });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
