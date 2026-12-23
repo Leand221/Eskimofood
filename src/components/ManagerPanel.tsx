@@ -300,6 +300,9 @@ export function ManagerPanel({
   const [waConfigNotice, setWaConfigNotice] = useState('');
   const [waLoading, setWaLoading] = useState(false);
   const [waServerOffline, setWaServerOffline] = useState(false);
+  const [waOfflineReason, setWaOfflineReason] = useState('');
+  const [checkingWaHealth, setCheckingWaHealth] = useState(false);
+  const waConsecutiveFailuresRef = useRef(0);
   const [pairingPhone, setPairingPhone] = useState('');
   const [testPhone, setTestPhone] = useState('');
   const [testStatusMsg, setTestStatusMsg] = useState('');
@@ -577,24 +580,62 @@ export function ManagerPanel({
     return unsubscribe;
   }, [authReady, user, isAdminVerified, purgeExpiredOrders]);
 
+  const fetchWithTimeout = useCallback(
+    async (input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = 15000) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(input, { ...init, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    []
+  );
+
   const parseApiJson = useCallback(async <T,>(resp: Response): Promise<T & { error?: string }> => {
     const contentType = resp.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
-      const staticHint =
-        resp.status === 200 || resp.status === 404 || resp.status === 405
-          ? 'O servidor Node.js (/api) não está ativo nesta hospedagem. Na Hostinger, publique como "Node.js Web App" (npm run build + npm start) para usar o QR Code do WhatsApp.'
-          : `O servidor WhatsApp respondeu de forma inesperada (HTTP ${resp.status}). Verifique se o app Node.js está rodando na Hostinger e tente novamente.`;
-      throw new Error(`__NO_API__:${staticHint}`);
+      if (resp.status === 200 || resp.status === 404 || resp.status === 405) {
+        throw new Error(
+          '__STATIC_API__:O servidor Node.js (/api) não está ativo nesta hospedagem. Na Hostinger, confirme o Arquivo de entrada como server.js e o Comando de construção como npm run build.'
+        );
+      }
+      throw new Error(
+        `__TRANSIENT_API__:O servidor WhatsApp respondeu HTTP ${resp.status} (reiniciando ou indisponível momentaneamente). Reconectando...`
+      );
     }
-    return (await resp.json()) as T & { error?: string };
+    try {
+      return (await resp.json()) as T & { error?: string };
+    } catch {
+      throw new Error(
+        `__TRANSIENT_API__:Resposta inválida do servidor WhatsApp (HTTP ${resp.status}).`
+      );
+    }
+  }, []);
+
+  const isConnectivityError = useCallback((err: unknown): boolean => {
+    if (!(err instanceof Error)) return false;
+    return (
+      err.message.startsWith('__STATIC_API__:') ||
+      err.message.startsWith('__TRANSIENT_API__:') ||
+      err.name === 'AbortError' ||
+      err instanceof TypeError
+    );
   }, []);
 
   const formatWaFetchError = useCallback((err: unknown, fallback: string): string => {
-    if (err instanceof Error && err.message.startsWith('__NO_API__:')) {
-      return err.message.slice('__NO_API__:'.length);
+    if (err instanceof Error && err.message.startsWith('__STATIC_API__:')) {
+      return err.message.slice('__STATIC_API__:'.length);
+    }
+    if (err instanceof Error && err.message.startsWith('__TRANSIENT_API__:')) {
+      return err.message.slice('__TRANSIENT_API__:'.length);
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      return 'Tempo limite excedido ao aguardar o servidor Node.js (/api/whatsapp). Tentando reconectar...';
     }
     if (err instanceof TypeError) {
-      return 'Sem resposta do servidor Node.js (/api/whatsapp). Verifique se o servidor está online e tente novamente.';
+      return 'Falha de rede ao acessar /api/whatsapp. Verifique sua conexão ou aguarde o servidor responder.';
     }
     return err instanceof Error && err.message ? err.message : fallback;
   }, []);
@@ -603,41 +644,45 @@ export function ManagerPanel({
     if (!user || !isAdminVerified) return;
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/config', {
+      const resp = await fetchWithTimeout('/api/whatsapp/config', {
         headers: {
           Authorization: `Bearer ${token}`,
           'X-Firebase-Token': token,
         },
       });
       const data = await parseApiJson<WhatsAppGatewayConfigSummary>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaConfig(data);
       }
     } catch {
       // Handled by fetchWaStatus when WhatsApp tab is active
     }
-  }, [user, isAdminVerified, parseApiJson]);
+  }, [user, isAdminVerified, fetchWithTimeout, parseApiJson]);
 
   const fetchWaStatus = useCallback(async () => {
     if (!user || !isAdminVerified) return;
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/status', {
+      const resp = await fetchWithTimeout('/api/whatsapp/status', {
         headers: {
           Authorization: `Bearer ${token}`,
           'X-Firebase-Token': token,
         },
       });
       const data = await parseApiJson<WhatsAppState>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaState(data);
       } else {
         setWaState((prev) => ({
           ...prev,
           status: 'error',
-          lastError: data.error || 'Falha ao consultar WhatsApp.',
+          lastError: data.error || `Erro HTTP ${resp.status} ao consultar WhatsApp.`,
         }));
       }
     } catch (err) {
@@ -646,16 +691,46 @@ export function ManagerPanel({
           err,
           'Servidor WhatsApp (/api) indisponível nesta hospedagem.'
         );
-        setWaServerOffline(true);
-        setWaState((prev) => ({
-          ...prev,
-          status: prev.status === 'connected' ? 'disconnected' : 'error',
-          qrDataUrl: null,
-          lastError: msg,
-        }));
+        const isStaticMissing =
+          err instanceof Error && err.message.startsWith('__STATIC_API__:');
+        waConsecutiveFailuresRef.current += 1;
+        if (isStaticMissing || waConsecutiveFailuresRef.current >= 2) {
+          setWaServerOffline(true);
+          setWaOfflineReason(msg);
+          setWaState((prev) => ({
+            ...prev,
+            status: prev.status === 'connected' ? 'disconnected' : 'error',
+            qrDataUrl: null,
+            lastError: msg,
+          }));
+        }
       }
     }
-  }, [user, isAdminVerified, activeTab, parseApiJson, formatWaFetchError]);
+  }, [user, isAdminVerified, activeTab, fetchWithTimeout, parseApiJson, formatWaFetchError]);
+
+  const handleTestWaServerHealth = useCallback(async () => {
+    setCheckingWaHealth(true);
+    try {
+      const resp = await fetchWithTimeout('/api/health', {}, 10000);
+      const data = await parseApiJson<{ ok?: boolean }>(resp);
+      if (resp.ok && data.ok) {
+        waConsecutiveFailuresRef.current = 0;
+        setWaServerOffline(false);
+        setWaOfflineReason('');
+        await fetchWaConfig();
+        await fetchWaStatus();
+      } else {
+        setWaOfflineReason(`Servidor respondeu HTTP ${resp.status} sem confirmação de saúde.`);
+      }
+    } catch (err) {
+      setWaServerOffline(true);
+      setWaOfflineReason(
+        formatWaFetchError(err, 'Sem resposta do servidor Node.js (/api/health).')
+      );
+    } finally {
+      setCheckingWaHealth(false);
+    }
+  }, [fetchWithTimeout, parseApiJson, fetchWaConfig, fetchWaStatus, formatWaFetchError]);
 
   useEffect(() => {
     if (!user || !isAdminVerified) return;
@@ -663,9 +738,31 @@ export function ManagerPanel({
     void fetchWaStatus();
   }, [user, isAdminVerified, fetchWaConfig, fetchWaStatus]);
 
-  // Poll WhatsApp status every 1s while QR/connecting or on WhatsApp tab
+  // Poll WhatsApp status every 1s while QR/connecting or on WhatsApp tab; auto-recover every 3s if temporarily offline
   useEffect(() => {
-    if (!user || !isAdminVerified || waServerOffline) return;
+    if (!user || !isAdminVerified) return;
+    if (waServerOffline) {
+      if (activeTab !== 'whatsapp') return;
+      const recoveryTimer = setInterval(() => {
+        void (async () => {
+          try {
+            const resp = await fetchWithTimeout('/api/health', {}, 8000);
+            const data = await parseApiJson<{ ok?: boolean }>(resp);
+            if (resp.ok && data.ok) {
+              waConsecutiveFailuresRef.current = 0;
+              setWaServerOffline(false);
+              setWaOfflineReason('');
+              void fetchWaConfig();
+              void fetchWaStatus();
+            }
+          } catch {
+            // Keep waiting for server recovery
+          }
+        })();
+      }, 3000);
+      return () => clearInterval(recoveryTimer);
+    }
+
     const shouldPoll =
       activeTab === 'whatsapp' ||
       waState.status === 'connecting' ||
@@ -676,7 +773,17 @@ export function ManagerPanel({
       void fetchWaStatus();
     }, 1000);
     return () => clearInterval(timer);
-  }, [user, isAdminVerified, waServerOffline, activeTab, waState.status, fetchWaStatus]);
+  }, [
+    user,
+    isAdminVerified,
+    waServerOffline,
+    activeTab,
+    waState.status,
+    fetchWithTimeout,
+    parseApiJson,
+    fetchWaConfig,
+    fetchWaStatus,
+  ]);
 
   function formatEmailAuthError(err: unknown): string {
     const raw = err instanceof Error ? err.message : String(err);
@@ -805,7 +912,7 @@ export function ManagerPanel({
     setWaConfigNotice('');
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/config', {
+      const resp = await fetchWithTimeout('/api/whatsapp/config', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -815,7 +922,9 @@ export function ManagerPanel({
         body: JSON.stringify({ mode: nextMode }),
       });
       const data = await parseApiJson<WhatsAppGatewayConfigSummary>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaConfig(data);
         await fetchWaStatus();
@@ -823,8 +932,12 @@ export function ManagerPanel({
         setWaConfigNotice(data.error || 'Não foi possível alternar o modo.');
       }
     } catch (err) {
-      setWaServerOffline(true);
-      setWaConfigNotice(formatWaFetchError(err, 'Erro ao salvar modo WhatsApp.'));
+      const msg = formatWaFetchError(err, 'Erro ao salvar modo WhatsApp.');
+      if (isConnectivityError(err)) {
+        setWaServerOffline(true);
+        setWaOfflineReason(msg);
+      }
+      setWaConfigNotice(msg);
     } finally {
       setSavingWaConfig(false);
     }
@@ -837,7 +950,7 @@ export function ManagerPanel({
     setWaConfigNotice('');
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/config', {
+      const resp = await fetchWithTimeout('/api/whatsapp/config', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -852,7 +965,9 @@ export function ManagerPanel({
         }),
       });
       const data = await parseApiJson<WhatsAppGatewayConfigSummary>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaConfig(data);
         setWaApiKeyDraft('');
@@ -862,8 +977,12 @@ export function ManagerPanel({
         setWaConfigNotice(data.error || 'Erro ao salvar configuração da API.');
       }
     } catch (err) {
-      setWaServerOffline(true);
-      setWaConfigNotice(formatWaFetchError(err, 'Erro ao comunicar com o servidor.'));
+      const msg = formatWaFetchError(err, 'Erro ao comunicar com o servidor.');
+      if (isConnectivityError(err)) {
+        setWaServerOffline(true);
+        setWaOfflineReason(msg);
+      }
+      setWaConfigNotice(msg);
     } finally {
       setSavingWaConfig(false);
     }
@@ -875,7 +994,7 @@ export function ManagerPanel({
     setTestStatusMsg('');
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/connect', {
+      const resp = await fetchWithTimeout('/api/whatsapp/connect', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -885,7 +1004,9 @@ export function ManagerPanel({
         body: JSON.stringify({ fresh }),
       });
       const data = await parseApiJson<WhatsAppState>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaState(data);
       } else {
@@ -897,15 +1018,19 @@ export function ManagerPanel({
         }));
       }
     } catch (err) {
-      setWaServerOffline(true);
+      const msg = formatWaFetchError(
+        err,
+        'Erro de rede ao conectar com o servidor WhatsApp.'
+      );
+      if (isConnectivityError(err)) {
+        setWaServerOffline(true);
+        setWaOfflineReason(msg);
+      }
       setWaState((prev) => ({
         ...prev,
         status: 'error',
         qrDataUrl: null,
-        lastError: formatWaFetchError(
-          err,
-          'Erro de rede ao conectar com o servidor WhatsApp.'
-        ),
+        lastError: msg,
       }));
     } finally {
       setWaLoading(false);
@@ -918,7 +1043,7 @@ export function ManagerPanel({
     setWaLoading(true);
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/pairing-code', {
+      const resp = await fetchWithTimeout('/api/whatsapp/pairing-code', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -928,7 +1053,9 @@ export function ManagerPanel({
         body: JSON.stringify({ phone: pairingPhone }),
       });
       const data = await parseApiJson<WhatsAppState>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaState(data);
       } else {
@@ -939,14 +1066,15 @@ export function ManagerPanel({
         }));
       }
     } catch (err) {
-      setWaServerOffline(true);
+      const msg = formatWaFetchError(err, 'Erro ao solicitar código de pareamento.');
+      if (isConnectivityError(err)) {
+        setWaServerOffline(true);
+        setWaOfflineReason(msg);
+      }
       setWaState((prev) => ({
         ...prev,
         status: 'error',
-        lastError: formatWaFetchError(
-          err,
-          'Erro ao solicitar código de pareamento.'
-        ),
+        lastError: msg,
       }));
     } finally {
       setWaLoading(false);
@@ -958,7 +1086,7 @@ export function ManagerPanel({
     setWaLoading(true);
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/disconnect', {
+      const resp = await fetchWithTimeout('/api/whatsapp/disconnect', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -966,16 +1094,22 @@ export function ManagerPanel({
         },
       });
       const data = await parseApiJson<WhatsAppState>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok) {
         setWaState(data);
       }
     } catch (err) {
-      setWaServerOffline(true);
+      const msg = formatWaFetchError(err, 'Erro ao desconectar WhatsApp.');
+      if (isConnectivityError(err)) {
+        setWaServerOffline(true);
+        setWaOfflineReason(msg);
+      }
       setWaState((prev) => ({
         ...prev,
         status: 'error',
-        lastError: formatWaFetchError(err, 'Erro ao desconectar WhatsApp.'),
+        lastError: msg,
       }));
     } finally {
       setWaLoading(false);
@@ -988,7 +1122,7 @@ export function ManagerPanel({
     setTestStatusMsg('Enviando mensagem de teste...');
     try {
       const token = await user.getIdToken();
-      const resp = await fetch('/api/whatsapp/send-test', {
+      const resp = await fetchWithTimeout('/api/whatsapp/send-test', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -998,17 +1132,21 @@ export function ManagerPanel({
         body: JSON.stringify({ phone: testPhone }),
       });
       const data = await parseApiJson<{ ok?: boolean }>(resp);
+      waConsecutiveFailuresRef.current = 0;
       setWaServerOffline(false);
+      setWaOfflineReason('');
       if (resp.ok && data.ok) {
         setTestStatusMsg('Mensagem de teste enviada com sucesso!');
       } else {
         setTestStatusMsg(data.error || 'Não foi possível enviar.');
       }
     } catch (err) {
-      setWaServerOffline(true);
-      setTestStatusMsg(
-        formatWaFetchError(err, 'Erro de comunicação com o servidor WhatsApp.')
-      );
+      const msg = formatWaFetchError(err, 'Erro de comunicação com o servidor WhatsApp.');
+      if (isConnectivityError(err)) {
+        setWaServerOffline(true);
+        setWaOfflineReason(msg);
+      }
+      setTestStatusMsg(msg);
     }
   }
 
@@ -3762,12 +3900,28 @@ export function ManagerPanel({
               </div>
 
               {waServerOffline && (
-                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-900 space-y-1.5">
-                  <p className="font-bold text-sm">
-                    Servidor Node.js (`/api/whatsapp`) sem resposta nesta hospedagem
-                  </p>
+                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-900 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <p className="font-bold text-sm">
+                      Conexão momentaneamente sem resposta no servidor (`/api/whatsapp`)
+                    </p>
+                    <button
+                      type="button"
+                      disabled={checkingWaHealth}
+                      onClick={() => void handleTestWaServerHealth()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-900 hover:bg-amber-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer self-start"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingWaHealth ? 'animate-spin' : ''}`} />
+                      {checkingWaHealth ? 'Testando...' : 'Testar Conexão Agora'}
+                    </button>
+                  </div>
+                  {(waOfflineReason || waState.lastError) && (
+                    <p className="font-medium text-amber-950 bg-amber-100/80 border border-amber-200 rounded-lg px-3 py-2">
+                      Diagnóstico: {waOfflineReason || waState.lastError}
+                    </p>
+                  )}
                   <p>
-                    Confirme na Hostinger que o **Arquivo de entrada** está como <code>server.js</code> e o **Comando de construção** como <code>npm run build</code>. Enquanto estiver offline, o envio manual pelo botão <strong>WhatsApp (wa.me)</strong> segue funcionando normalmente.
+                    Tentando reconectar automaticamente a cada 3 segundos. Se persistir na Hostinger, confirme o <strong>Arquivo de entrada</strong> como <code>server.js</code> e o <strong>Comando de construção</strong> como <code>npm run build</code>. Enquanto isso, o envio manual pelo botão <strong>WhatsApp (wa.me)</strong> segue funcionando normalmente.
                   </p>
                 </div>
               )}

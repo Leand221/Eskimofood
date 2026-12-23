@@ -54,18 +54,30 @@ async function getGooglePublicCerts(): Promise<Record<string, string>> {
   if (certCache && certCache.expiresAt > now) {
     return certCache.certs;
   }
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!resp.ok) {
-    throw new Error('Failed to fetch Google public certificates');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await fetch(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+      { signal: controller.signal }
+    );
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} fetching Google public certificates`);
+    }
+    const certs = (await resp.json()) as Record<string, string>;
+    const cacheControl = resp.headers.get('cache-control') || '';
+    const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+    const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+    certCache = { certs, expiresAt: now + maxAgeSec * 1000 };
+    return certs;
+  } catch (err) {
+    if (certCache?.certs) {
+      return certCache.certs;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  const certs = (await resp.json()) as Record<string, string>;
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  certCache = { certs, expiresAt: now + maxAgeSec * 1000 };
-  return certs;
 }
 
 function base64UrlDecode(segment: string): Buffer {
@@ -226,6 +238,29 @@ let connectInProgress = false;
 let qrEmittedThisAttempt = false;
 let qrWaiters: Array<() => void> = [];
 
+function recordUnexpectedServerError(source: string, err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(`[Server ${source}]`, err);
+  if (connectInProgress || waState.status === 'connecting') {
+    connectInProgress = false;
+    waSocket = null;
+    waState.status = 'error';
+    waState.qrDataUrl = null;
+    waState.detail = null;
+    waState.lastError = `Erro no módulo WhatsApp (${source}): ${msg}`;
+    waState.updatedAt = Date.now();
+    notifyWaiters();
+  }
+}
+
+process.on('uncaughtException', (err) => {
+  recordUnexpectedServerError('uncaughtException', err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  recordUnexpectedServerError('unhandledRejection', reason);
+});
+
 function notifyWaiters(): void {
   const waiters = qrWaiters;
   qrWaiters = [];
@@ -331,12 +366,18 @@ async function startBaileysConnection(forceFresh = false): Promise<void> {
     waState.detail = 'Abrindo conexão segura com o WhatsApp Web...';
     waState.updatedAt = Date.now();
 
-    const sock = baileys.makeWASocket({
+    const makeSocket =
+      baileys.makeWASocket ||
+      (baileys as unknown as { default?: typeof baileys.makeWASocket }).default;
+    if (typeof makeSocket !== 'function') {
+      throw new Error('Biblioteca Baileys indisponível nesta compilação do servidor.');
+    }
+
+    const sock = makeSocket({
       version,
       auth: state,
       logger: pino({ level: 'silent' }),
       browser: baileys.Browsers.ubuntu('Chrome'),
-      printQRInTerminal: false,
       syncFullHistory: false,
       markOnlineOnConnect: false,
       connectTimeoutMs: 25000,
@@ -346,6 +387,11 @@ async function startBaileysConnection(forceFresh = false): Promise<void> {
 
     waSocket = sock;
     sock.ev.on('creds.update', saveCreds);
+
+    const wsClient = (sock as unknown as { ws?: { on?: (ev: string, cb: (e: unknown) => void) => void } }).ws;
+    wsClient?.on?.('error', (wsErr) => {
+      console.error('[WhatsApp WS error]', wsErr);
+    });
 
     sock.ev.on('connection.update', async (update) => {
       if (waSocket !== sock) return;
@@ -906,7 +952,15 @@ app.set('trust proxy', 1);
 app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, whatsappStatus: waState.status });
+  const cfg = readWhatsAppGatewayConfig();
+  res.json({
+    ok: true,
+    mode: cfg.mode,
+    whatsappStatus: waState.status,
+    lastError: waState.lastError,
+    detail: waState.detail,
+    nodeVersion: process.version,
+  });
 });
 
 app.get('/api/store/whatsapp-number', (_req, res) => {
