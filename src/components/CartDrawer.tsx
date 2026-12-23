@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { collection, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { DeliveryRadiusMap } from './DeliveryRadiusMap';
-import { PAYMENT_LABELS } from '../data/catalog';
+import { PAYMENT_LABELS } from '../lib/catalog';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   buildAddressMapsUrl,

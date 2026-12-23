@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
-import { RADIUS_COLOR_PALETTE } from '../data/catalog';
+import { RADIUS_COLOR_PALETTE } from '../lib/catalog';
 import { formatBRL } from '../lib/delivery';
 import type { DeliveryZone } from '../types';
 

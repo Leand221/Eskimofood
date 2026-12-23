@@ -6,7 +6,7 @@ import {
   DEFAULT_PRODUCT_GROUPS,
   DEFAULT_PRODUCTS,
   DEFAULT_STORE_SETTINGS,
-} from '../src/data/catalog.ts';
+} from '../src/lib/catalog.ts';
 import type {
   DeliveryZone,
   Product,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { IceCreamCone, Lock, Minus, Plus, ShoppingBag, X } from 'lucide-react';
-import { CATEGORY_LABELS } from '../data/catalog';
+import { CATEGORY_LABELS } from '../lib/catalog';
 import { formatBRL } from '../lib/delivery';
 import type { Product } from '../types';
 

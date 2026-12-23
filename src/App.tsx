@@ -27,7 +27,7 @@ import {
   DEFAULT_PRODUCT_GROUPS,
   DEFAULT_PRODUCTS,
   DEFAULT_STORE_SETTINGS,
-} from './data/catalog';
+} from './lib/catalog';
 import { formatBRL, getFreeDeliverySummary, getStoreOpenStatus } from './lib/delivery';
 import { auth } from './lib/firebase';
 import type {
