@@ -6,12 +6,16 @@ import {
   Clock,
   Edit3,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderPlus,
   Fuel,
   Image as ImageIcon,
+  KeyRound,
   LocateFixed,
   Lock,
   LogOut,
+  Mail,
   MapPin,
   MessageCircle,
   Package,
@@ -27,7 +31,14 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -72,7 +83,6 @@ import {
 import {
   auth,
   db,
-  googleProvider,
   handleFirestoreError,
   OperationType,
   PRIMARY_ADMIN_EMAIL,
@@ -224,6 +234,13 @@ export function ManagerPanel({
   const [isAdminVerified, setIsAdminVerified] = useState(false);
   const [checkingAdmin, setCheckingAdmin] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [verificationTick, setVerificationTick] = useState(0);
 
   const [activeTab, setActiveTab] = useState<ManagerTab>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -400,15 +417,21 @@ export function ManagerPanel({
       return;
     }
 
-    const email = user.email?.toLowerCase() || '';
-    if (user.emailVerified && email === PRIMARY_ADMIN_EMAIL) {
+    const currentUser = auth.currentUser || user;
+    const email = currentUser.email?.toLowerCase() || '';
+    if (currentUser.emailVerified && email === PRIMARY_ADMIN_EMAIL) {
       setIsAdminVerified(true);
+      return;
+    }
+
+    if (!currentUser.emailVerified) {
+      setIsAdminVerified(false);
       return;
     }
 
     let cancelled = false;
     setCheckingAdmin(true);
-    getDoc(doc(db, 'admins', user.uid))
+    getDoc(doc(db, 'admins', currentUser.uid))
       .then((snap) => {
         if (cancelled) return;
         setIsAdminVerified(snap.exists());
@@ -423,7 +446,7 @@ export function ManagerPanel({
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, user, verificationTick]);
 
   const purgeExpiredOrders = useCallback(async () => {
     if (!authReady || !user || !isAdminVerified || purgingExpiredRef.current) return;
@@ -577,14 +600,114 @@ export function ManagerPanel({
     return () => clearInterval(timer);
   }, [user, isAdminVerified, activeTab, waState.status, fetchWaStatus]);
 
-  async function handleGoogleLogin() {
+  function formatEmailAuthError(err: unknown): string {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (raw.includes('auth/operation-not-allowed')) {
+      return 'Ative o login por "E-mail/senha" no Firebase Console (Authentication → Sign-in method → E-mail/senha → Ativar).';
+    }
+    if (raw.includes('auth/email-already-in-use')) {
+      return 'Este e-mail já possui conta cadastrada. Use "Entrar" ou clique em "Definir / Esqueci senha" para criar uma senha por e-mail.';
+    }
+    if (
+      raw.includes('auth/invalid-credential') ||
+      raw.includes('auth/wrong-password') ||
+      raw.includes('auth/user-not-found')
+    ) {
+      return 'E-mail ou senha inválidos. Se ainda não criou senha para este e-mail, clique em "Definir / Esqueci senha" ou "Primeiro acesso".';
+    }
+    if (raw.includes('auth/weak-password')) {
+      return 'A senha precisa ter pelo menos 6 caracteres.';
+    }
+    if (raw.includes('auth/invalid-email')) {
+      return 'Digite um endereço de e-mail válido.';
+    }
+    if (raw.includes('auth/too-many-requests')) {
+      return 'Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.';
+    }
+    return raw || 'Não foi possível concluir o acesso por e-mail.';
+  }
+
+  async function handleEmailAuthSubmit(e: React.FormEvent) {
+    e.preventDefault();
     setAuthError('');
+    setAuthSuccess('');
+
+    const cleanEmail = loginEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setAuthError('Digite um e-mail válido.');
+      return;
+    }
+
+    if (authMode !== 'reset' && loginPassword.length < 6) {
+      setAuthError('Digite sua senha com pelo menos 6 caracteres.');
+      return;
+    }
+
+    setAuthSubmitting(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (authMode === 'login') {
+        await signInWithEmailAndPassword(auth, cleanEmail, loginPassword);
+      } else if (authMode === 'register') {
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          loginPassword
+        );
+        if (!cred.user.emailVerified) {
+          await sendEmailVerification(cred.user);
+          setAuthSuccess(
+            `Conta criada! Enviamos um link de confirmação para ${cleanEmail}. Confira sua caixa de entrada ou spam.`
+          );
+        }
+      } else {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        setAuthSuccess(
+          `Enviamos um link para definir ou redefinir sua senha em ${cleanEmail}. Confira sua caixa de entrada ou spam e depois entre por aqui.`
+        );
+        setAuthMode('login');
+      }
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Não foi possível entrar com o Google.'
+      setAuthError(formatEmailAuthError(err));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    if (!auth.currentUser) return;
+    setAuthError('');
+    setAuthSuccess('');
+    setAuthSubmitting(true);
+    try {
+      await sendEmailVerification(auth.currentUser);
+      setAuthSuccess(
+        `Novo link de confirmação enviado para ${auth.currentUser.email}.`
       );
+    } catch (err) {
+      setAuthError(formatEmailAuthError(err));
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  async function handleRefreshVerification() {
+    if (!auth.currentUser) return;
+    setAuthError('');
+    setAuthSuccess('');
+    setAuthSubmitting(true);
+    try {
+      await auth.currentUser.reload();
+      await auth.currentUser.getIdToken(true);
+      setVerificationTick((t) => t + 1);
+      if (!auth.currentUser.emailVerified) {
+        setAuthError(
+          'Seu e-mail ainda aparece como não confirmado. Clique no link enviado para sua caixa de entrada e tente novamente.'
+        );
+      }
+    } catch (err) {
+      setAuthError(formatEmailAuthError(err));
+    } finally {
+      setAuthSubmitting(false);
     }
   }
 
@@ -1583,40 +1706,215 @@ export function ManagerPanel({
 
   if (!user) {
     return (
-      <div className="max-w-md mx-auto my-16 p-8 bg-white border border-neutral-200 rounded-2xl shadow-sm text-center space-y-5">
-        <img
-          src={BRAND_ASSETS.logo}
-          alt="Eskimó Sorvetes"
-          className="h-12 w-auto mx-auto object-contain"
-        />
-        <div>
-          <h2 className="font-display text-xl font-bold text-neutral-900">
-            Central do Gerente · EskimóFood
-          </h2>
-          <p className="text-sm text-neutral-600 mt-1.5">
-            Entre com sua conta Google autorizada para gerenciar produtos, preços, pedidos ao vivo e conectar o WhatsApp via QR Code.
-          </p>
-        </div>
-        {authError && (
-          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
-            {authError}
-          </p>
-        )}
-        <div className="flex flex-col gap-2.5">
-          <button
-            type="button"
-            onClick={handleGoogleLogin}
-            className="w-full py-3 px-4 bg-red-600 hover:bg-red-700 text-white font-display font-bold text-sm rounded-xl transition-colors cursor-pointer"
-          >
-            Entrar com Google
-          </button>
+      <div className="max-w-md mx-auto my-12 px-4">
+        <div className="p-6 sm:p-8 bg-white border border-neutral-200 rounded-3xl shadow-sm space-y-5">
+          <div className="text-center space-y-2">
+            <img
+              src={BRAND_ASSETS.logo}
+              alt="Eskimó Sorvetes"
+              className="h-12 w-auto mx-auto object-contain"
+            />
+            <h2 className="font-display text-xl font-extrabold text-neutral-900">
+              Central do Gerente · EskimóFood
+            </h2>
+            <p className="text-sm text-neutral-600 leading-relaxed">
+              {authMode === 'login'
+                ? 'Entre somente com seu e-mail autorizado e senha para acessar de qualquer domínio ou computador.'
+                : authMode === 'register'
+                  ? 'Cadastre seu e-mail autorizado com uma senha de acesso.'
+                  : 'Receba no seu e-mail o link para criar ou redefinir sua senha.'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1 bg-neutral-100 p-1 rounded-xl text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError('');
+                setAuthSuccess('');
+              }}
+              className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                authMode === 'login'
+                  ? 'bg-white text-red-600 shadow-xs'
+                  : 'text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              Entrar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setAuthError('');
+                setAuthSuccess('');
+              }}
+              className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                authMode === 'register'
+                  ? 'bg-white text-red-600 shadow-xs'
+                  : 'text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              1º Acesso
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('reset');
+                setAuthError('');
+                setAuthSuccess('');
+              }}
+              className={`min-h-[38px] rounded-lg transition-colors cursor-pointer ${
+                authMode === 'reset'
+                  ? 'bg-white text-red-600 shadow-xs'
+                  : 'text-neutral-600 hover:text-neutral-900'
+              }`}
+            >
+              Definir Senha
+            </button>
+          </div>
+
+          {authError && (
+            <p className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl p-3 leading-relaxed">
+              {authError}
+            </p>
+          )}
+
+          {authSuccess && (
+            <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 leading-relaxed">
+              {authSuccess}
+            </p>
+          )}
+
+          <form onSubmit={handleEmailAuthSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                E-mail do gerente
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="leandguitar22@gmail.com"
+                  className="w-full min-h-[46px] pl-10 pr-4 py-2.5 text-base sm:text-sm border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600"
+                />
+              </div>
+            </div>
+
+            {authMode !== 'reset' && (
+              <div>
+                <label className="block text-xs font-bold text-neutral-700 mb-1.5">
+                  Senha
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete={
+                      authMode === 'login' ? 'current-password' : 'new-password'
+                    }
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="Mínimo 6 caracteres"
+                    className="w-full min-h-[46px] pl-10 pr-11 py-2.5 text-base sm:text-sm border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-neutral-500 hover:text-neutral-800 cursor-pointer"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full min-h-[48px] py-3 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-display font-extrabold text-sm rounded-xl transition-colors cursor-pointer"
+            >
+              {authSubmitting
+                ? 'Aguarde...'
+                : authMode === 'login'
+                  ? 'Entrar com E-mail'
+                  : authMode === 'register'
+                    ? 'Criar Conta por E-mail'
+                    : 'Enviar Link para Definir Senha'}
+            </button>
+          </form>
+
           <button
             type="button"
             onClick={onExitManager}
-            className="w-full py-2.5 px-4 text-sm font-medium text-neutral-600 hover:text-neutral-900 cursor-pointer"
+            className="w-full min-h-[40px] py-2 px-4 text-sm font-medium text-neutral-600 hover:text-neutral-900 cursor-pointer"
           >
             Voltar para a vitrine
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user.emailVerified) {
+    return (
+      <div className="max-w-md mx-auto my-12 px-4">
+        <div className="p-6 sm:p-8 bg-white border border-neutral-200 rounded-3xl shadow-sm text-center space-y-4">
+          <div className="w-12 h-12 mx-auto rounded-2xl bg-yellow-100 text-red-700 flex items-center justify-center">
+            <Mail className="w-6 h-6" />
+          </div>
+          <h2 className="font-display text-lg font-extrabold text-neutral-900">
+            Confirme seu e-mail para liberar o acesso
+          </h2>
+          <p className="text-sm text-neutral-600 leading-relaxed">
+            Enviamos um link de verificação para <strong>{user.email}</strong>. Abra seu e-mail, clique no link e depois toque no botão abaixo.
+          </p>
+          {authError && (
+            <p className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">
+              {authError}
+            </p>
+          )}
+          {authSuccess && (
+            <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+              {authSuccess}
+            </p>
+          )}
+          <div className="flex flex-col gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={authSubmitting}
+              onClick={handleRefreshVerification}
+              className="w-full min-h-[46px] px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white font-display font-bold text-sm rounded-xl cursor-pointer"
+            >
+              {authSubmitting ? 'Verificando...' : 'Já confirmei meu e-mail — Entrar'}
+            </button>
+            <button
+              type="button"
+              disabled={authSubmitting}
+              onClick={handleResendVerification}
+              className="w-full min-h-[42px] px-4 py-2 border border-neutral-300 hover:bg-neutral-50 text-neutral-800 text-xs font-bold rounded-xl cursor-pointer"
+            >
+              Reenviar link de confirmação
+            </button>
+            <button
+              type="button"
+              onClick={() => signOut(auth)}
+              className="w-full py-2 text-xs font-semibold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+            >
+              Trocar e-mail
+            </button>
+          </div>
         </div>
       </div>
     );

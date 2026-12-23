@@ -37,12 +37,12 @@ Ideal se você estiver usando hospedagem web padrão sem Node.js ativo.
 
 ---
 
-## 3. Passo obrigatório no Firebase (Login do Gerente)
+## 3. Passo único no Firebase (Login do Gerente em qualquer domínio e computador)
 
-Depois que o site estiver no ar no seu domínio da Hostinger (ex.: `https://seusite.com.br`):
+O painel `#gerente` usa autenticação **somente por E-mail e Senha**, por isso funciona em **qualquer domínio da Hostinger e em qualquer computador**, sem erro de domínio não autorizado (`auth/unauthorized-domain`):
 
 1. Abra o [Firebase Console](https://console.firebase.google.com/) no projeto **`gen-lang-client-0090326045`**.
-2. Vá em **Authentication** → **Settings** → **Authorized domains**.
-3. Clique em **Add domain** e adicione o seu domínio da Hostinger (com e sem `www`, se usar ambos).
+2. Vá em **Authentication** → **Sign-in method**.
+3. Clique em **Add new provider** (ou edite **E-mail/senha / Email/Password**) e marque **Ativar** (não é necessário ativar link sem senha).
+4. Ao abrir `#gerente` no site, clique em **Definir Senha** (se o e-mail `leandguitar22@gmail.com` já foi usado antes) ou **1º Acesso** para criar sua senha e confirmar o e-mail uma única vez.
 
-Sem este passo, o login Google do painel `#gerente` será bloqueado por segurança pelo Firebase.

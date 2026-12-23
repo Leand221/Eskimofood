@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { GoogleAuthProvider, getAuth } from 'firebase/auth';
+import { getAuth } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -27,7 +27,6 @@ function createFirestoreDb() {
 
 export const db = createFirestoreDb();
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
 
 export const PRIMARY_ADMIN_EMAIL = 'leandguitar22@gmail.com';
 
