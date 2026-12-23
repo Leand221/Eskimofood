@@ -8,17 +8,23 @@ import QRCode from 'qrcode';
 import * as baileys from '@whiskeysockets/baileys';
 import {
   readLocalStore,
+  readWhatsAppGatewayConfig,
   resetCatalogDefaults,
   resetZonesDefaults,
+  resolveWritableDir,
   sanitizeId,
   sanitizeImageUrl,
   writeLocalStore,
+  writeWhatsAppGatewayConfig,
 } from './server/localStore.ts';
 
 dotenv.config();
 
 const PORT = Number(process.env.PORT) || 3000;
-const AUTH_DIR = path.resolve(process.cwd(), 'whatsapp-auth');
+const AUTH_DIR = resolveWritableDir(
+  path.resolve(process.cwd(), 'whatsapp-auth'),
+  'eskimofood-whatsapp-auth'
+);
 const FIREBASE_CONFIG_PATH = path.resolve(process.cwd(), 'firebase-applet-config.json');
 
 interface FirebaseConfigFile {
@@ -161,13 +167,13 @@ async function requireManager(
   next: NextFunction
 ): Promise<void> {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Autenticação necessária.' });
-    return;
-  }
-  const token = authHeader.slice(7).trim();
+  const altHeaderRaw = req.headers['x-firebase-token'];
+  const altToken = Array.isArray(altHeaderRaw) ? altHeaderRaw[0] : altHeaderRaw || '';
+  const token = authHeader.startsWith('Bearer ')
+    ? authHeader.slice(7).trim()
+    : altToken.trim();
   if (!token || token.length > 8192) {
-    res.status(401).json({ error: 'Token inválido.' });
+    res.status(401).json({ error: 'Autenticação necessária.' });
     return;
   }
   try {
@@ -185,26 +191,30 @@ async function requireManager(
   }
 }
 
-// --- WhatsApp Baileys Integration ---
+// --- WhatsApp Dual-Engine Integration (Built-in Baileys + External Evolution API) ---
 type WhatsAppStatus = 'disconnected' | 'connecting' | 'qr' | 'connected' | 'error';
 
 interface WhatsAppState {
+  mode: 'baileys' | 'evolution';
   status: WhatsAppStatus;
   qrDataUrl: string | null;
   pairingCode: string | null;
   phoneNumber: string | null;
   pushName: string | null;
   lastError: string | null;
+  detail: string | null;
   updatedAt: number;
 }
 
 const waState: WhatsAppState = {
+  mode: readWhatsAppGatewayConfig().mode,
   status: 'disconnected',
   qrDataUrl: null,
   pairingCode: null,
   phoneNumber: null,
   pushName: null,
   lastError: null,
+  detail: null,
   updatedAt: Date.now(),
 };
 
@@ -213,6 +223,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempts = 0;
 let manualDisconnect = false;
 let connectInProgress = false;
+let qrEmittedThisAttempt = false;
 let qrWaiters: Array<() => void> = [];
 
 function notifyWaiters(): void {
@@ -221,7 +232,7 @@ function notifyWaiters(): void {
   waiters.forEach((fn) => fn());
 }
 
-function waitForQrOrStateChange(timeoutMs = 5500): Promise<void> {
+function waitForQrOrStateChange(timeoutMs = 7000): Promise<void> {
   if (waState.status === 'qr' || waState.status === 'connected' || waState.status === 'error') {
     return Promise.resolve();
   }
@@ -243,12 +254,29 @@ function resetAuthDirectory(): void {
     if (fs.existsSync(AUTH_DIR)) {
       fs.rmSync(AUTH_DIR, { recursive: true, force: true });
     }
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
   } catch {
     // Ignore cleanup errors
   }
 }
 
-async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
+function describeBaileysCloseReason(statusCode: number | undefined, rawMsg?: string): string {
+  if (statusCode === 405) {
+    return 'O WhatsApp recusou a conexão direta do servidor (código 405). Isso ocorre em hospedagens compartilhadas. Use o modo "API Externa (Evolution API)" nesta mesma aba.';
+  }
+  if (statusCode === 408 || rawMsg?.toLowerCase().includes('timed out')) {
+    return 'Tempo limite esgotado ao conectar com os servidores do WhatsApp (web.whatsapp.net). Verifique se a hospedagem libera conexões WebSocket externas ou use "API Externa".';
+  }
+  if (statusCode === 401) {
+    return 'Sessão desconectada no celular. Clique em "Gerar QR Code WhatsApp" para parear novamente.';
+  }
+  if (statusCode === 428) {
+    return 'A conexão foi interrompida antes de concluir o pareamento. Tente gerar um novo QR Code.';
+  }
+  return `Não foi possível conectar ao WhatsApp direto deste servidor (${statusCode ? `código ${statusCode}` : rawMsg || 'rede'}). Tente novamente ou use o modo "API Externa".`;
+}
+
+async function startBaileysConnection(forceFresh = false): Promise<void> {
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
@@ -266,53 +294,54 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
     reconnectAttempts = 0;
     resetAuthDirectory();
   } else if (connectInProgress) {
-    await waitForQrOrStateChange(4000);
-    return { ...waState };
+    return;
   } else if (waSocket && (waState.status === 'connected' || waState.status === 'qr')) {
-    return { ...waState };
+    return;
   }
 
   connectInProgress = true;
-  fs.mkdirSync(AUTH_DIR, { recursive: true });
+  qrEmittedThisAttempt = false;
+  waState.mode = 'baileys';
   waState.status = 'connecting';
+  waState.qrDataUrl = null;
   waState.pairingCode = null;
   waState.lastError = null;
+  waState.detail = 'Preparando credenciais da sessão...';
   waState.updatedAt = Date.now();
 
   try {
     fs.mkdirSync(AUTH_DIR, { recursive: true });
-  } catch {
-    connectInProgress = false;
-    waState.status = 'error';
-    waState.qrDataUrl = null;
-    waState.lastError =
-      'Sem permissão para criar a pasta de sessão do WhatsApp (whatsapp-auth) neste servidor.';
-    waState.updatedAt = Date.now();
-    return { ...waState };
-  }
-
-  try {
     const { state, saveCreds } = await baileys.useMultiFileAuthState(AUTH_DIR);
-    let version: [number, number, number] = [2, 3000, 1058448691];
+
+    waState.detail = 'Consultando versão compatível do WhatsApp Web...';
+    waState.updatedAt = Date.now();
+    let version: [number, number, number] = [2, 3000, 1060042243];
     try {
       const latest = await Promise.race([
         baileys.fetchLatestBaileysVersion(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
       ]);
-      version = latest.version;
+      if (Array.isArray(latest.version) && latest.version.length === 3) {
+        version = latest.version;
+      }
     } catch {
-      // Fallback to pinned version
+      // Fallback to recent pinned version
     }
+
+    waState.detail = 'Abrindo conexão segura com o WhatsApp Web...';
+    waState.updatedAt = Date.now();
 
     const sock = baileys.makeWASocket({
       version,
       auth: state,
       logger: pino({ level: 'silent' }),
-      browser: baileys.Browsers.macOS('Chrome'),
+      browser: baileys.Browsers.ubuntu('Chrome'),
       printQRInTerminal: false,
       syncFullHistory: false,
       markOnlineOnConnect: false,
       connectTimeoutMs: 25000,
+      qrTimeout: 45000,
+      keepAliveIntervalMs: 20000,
     });
 
     waSocket = sock;
@@ -323,20 +352,26 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        qrEmittedThisAttempt = true;
         try {
           const dataUrl = await QRCode.toDataURL(qr, {
             width: 320,
             margin: 2,
             color: { dark: '#111827', light: '#FFFFFF' },
           });
+          waState.mode = 'baileys';
           waState.status = 'qr';
           waState.qrDataUrl = dataUrl;
           waState.lastError = null;
+          waState.detail = 'QR Code pronto! Escaneie pelo WhatsApp no celular.';
           waState.updatedAt = Date.now();
           connectInProgress = false;
           notifyWaiters();
         } catch {
-          waState.lastError = 'Erro ao gerar imagem do QR Code.';
+          waState.status = 'error';
+          waState.lastError = 'Erro ao renderizar imagem do QR Code.';
+          waState.detail = null;
+          connectInProgress = false;
           notifyWaiters();
         }
       }
@@ -346,12 +381,14 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
         connectInProgress = false;
         const rawId = sock.user?.id || '';
         const phone = rawId.split(':')[0]?.split('@')[0] || null;
+        waState.mode = 'baileys';
         waState.status = 'connected';
         waState.qrDataUrl = null;
         waState.pairingCode = null;
         waState.phoneNumber = phone;
         waState.pushName = sock.user?.name || 'EskimóFood';
         waState.lastError = null;
+        waState.detail = 'Conectado e pronto para enviar comprovantes.';
         waState.updatedAt = Date.now();
         notifyWaiters();
       }
@@ -364,7 +401,6 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
         const loggedOut = statusCode === baileys.DisconnectReason.loggedOut;
         const restartRequired = statusCode === baileys.DisconnectReason.restartRequired;
 
-        // Clear current socket reference BEFORE scheduling reconnect
         waSocket = null;
         connectInProgress = false;
 
@@ -377,6 +413,7 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
           waState.pairingCode = null;
           waState.phoneNumber = null;
           waState.pushName = null;
+          waState.detail = null;
           waState.lastError = loggedOut ? 'Sessão encerrada no aparelho. Gere um novo QR Code.' : null;
           waState.updatedAt = Date.now();
           notifyWaiters();
@@ -384,45 +421,73 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
         }
 
         if (restartRequired) {
-          // Mandatory post-QR-scan restart handshake (code 515)
           waState.status = 'connecting';
           waState.qrDataUrl = null;
           waState.lastError = null;
+          waState.detail = 'Finalizando pareamento com o WhatsApp...';
           waState.updatedAt = Date.now();
           reconnectTimer = setTimeout(() => {
-            void connectWhatsApp(false);
+            void startBaileysConnection(false);
           }, 300);
           return;
         }
 
-        if (reconnectAttempts < 4) {
+        const isRegistered = Boolean(state.creds?.registered);
+        // If pre-QR connection was actively rejected (405) or failed after QR timeout, surface immediately
+        if (statusCode === 405 || (!isRegistered && qrEmittedThisAttempt)) {
+          waState.status = 'error';
+          waState.qrDataUrl = null;
+          waState.detail = null;
+          waState.lastError = describeBaileysCloseReason(statusCode, err?.message);
+          waState.updatedAt = Date.now();
+          notifyWaiters();
+          return;
+        }
+
+        const maxRetries = isRegistered ? 4 : 1;
+        if (reconnectAttempts < maxRetries) {
           reconnectAttempts += 1;
           waState.status = 'connecting';
           waState.lastError = null;
+          waState.detail = `Reconectando ao WhatsApp (tentativa ${reconnectAttempts}/${maxRetries})...`;
           waState.updatedAt = Date.now();
           reconnectTimer = setTimeout(() => {
-            void connectWhatsApp(false);
-          }, 1500 * reconnectAttempts);
+            void startBaileysConnection(false);
+          }, 1200 * reconnectAttempts);
         } else {
           waState.status = 'error';
           waState.qrDataUrl = null;
-          waState.lastError = `Falha ao conectar com WhatsApp (código ${statusCode || 'rede'}). Gere um novo QR Code.`;
+          waState.detail = null;
+          waState.lastError = describeBaileysCloseReason(statusCode, err?.message);
           waState.updatedAt = Date.now();
           notifyWaiters();
         }
       }
     });
-
-    await waitForQrOrStateChange(1500);
   } catch (err) {
     waSocket = null;
     connectInProgress = false;
     waState.status = 'error';
     waState.qrDataUrl = null;
-    waState.lastError = err instanceof Error ? err.message : 'Falha ao iniciar conexão WhatsApp.';
+    waState.detail = null;
+    waState.lastError =
+      err instanceof Error ? err.message : 'Falha ao iniciar conexão WhatsApp no servidor.';
     waState.updatedAt = Date.now();
+    notifyWaiters();
   }
+}
 
+function triggerWhatsAppConnectAsync(forceFresh = false): WhatsAppState {
+  waState.mode = 'baileys';
+  waState.status = 'connecting';
+  if (forceFresh) {
+    waState.qrDataUrl = null;
+    waState.pairingCode = null;
+  }
+  waState.lastError = null;
+  waState.detail = 'Iniciando conexão com o WhatsApp Web...';
+  waState.updatedAt = Date.now();
+  void startBaileysConnection(forceFresh);
   return { ...waState };
 }
 
@@ -447,8 +512,269 @@ async function disconnectWhatsApp(): Promise<void> {
     waState.phoneNumber = null;
     waState.pushName = null;
     waState.lastError = null;
+    waState.detail = null;
     waState.updatedAt = Date.now();
   }
+}
+
+// --- External HTTP Gateway Helpers (Evolution API v1/v2 Compatible) ---
+function sanitizeGatewayUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '169.254.169.254'
+    ) {
+      return '';
+    }
+    return u.origin + u.pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function normalizeQrDataUrl(rawBase64: unknown): string | null {
+  if (typeof rawBase64 !== 'string' || !rawBase64.trim()) return null;
+  const trimmed = rawBase64.trim();
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  return `data:image/png;base64,${trimmed}`;
+}
+
+async function fetchEvolutionJson(
+  url: string,
+  apiKey: string,
+  init: RequestInit = {}
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const resp = await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: apiKey,
+        ...(init.headers || {}),
+      },
+    });
+    const text = await resp.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = { raw: text.slice(0, 200) };
+    }
+    return { ok: resp.ok, status: resp.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getEvolutionStatus(): Promise<WhatsAppState> {
+  const cfg = readWhatsAppGatewayConfig();
+  if (!cfg.apiUrl || !cfg.apiKey || !cfg.instanceName) {
+    return {
+      mode: 'evolution',
+      status: 'disconnected',
+      qrDataUrl: null,
+      pairingCode: null,
+      phoneNumber: null,
+      pushName: null,
+      lastError: null,
+      detail: 'Preencha a URL, Instância e API Key abaixo para conectar.',
+      updatedAt: Date.now(),
+    };
+  }
+  try {
+    const res = await fetchEvolutionJson(
+      `${cfg.apiUrl}/instance/connectionState/${encodeURIComponent(cfg.instanceName)}`,
+      cfg.apiKey
+    );
+    const inst = (res.data.instance || res.data) as Record<string, unknown>;
+    const rawState = String(inst?.state || res.data.state || '').toLowerCase();
+    if (res.ok && (rawState === 'open' || rawState === 'connected')) {
+      return {
+        mode: 'evolution',
+        status: 'connected',
+        qrDataUrl: null,
+        pairingCode: null,
+        phoneNumber: null,
+        pushName: `Evolution · ${cfg.instanceName}`,
+        lastError: null,
+        detail: 'Gateway externo conectado.',
+        updatedAt: Date.now(),
+      };
+    }
+    if (res.status === 404) {
+      return {
+        mode: 'evolution',
+        status: 'disconnected',
+        qrDataUrl: null,
+        pairingCode: null,
+        phoneNumber: null,
+        pushName: null,
+        lastError: null,
+        detail: `Instância "${cfg.instanceName}" pronta para ser criada ao gerar QR Code.`,
+        updatedAt: Date.now(),
+      };
+    }
+    return {
+      mode: 'evolution',
+      status: waState.mode === 'evolution' && waState.status === 'qr' ? 'qr' : 'disconnected',
+      qrDataUrl: waState.mode === 'evolution' ? waState.qrDataUrl : null,
+      pairingCode: waState.mode === 'evolution' ? waState.pairingCode : null,
+      phoneNumber: null,
+      pushName: null,
+      lastError: res.ok ? null : `Gateway retornou HTTP ${res.status}.`,
+      detail: rawState ? `Estado atual: ${rawState}` : null,
+      updatedAt: Date.now(),
+    };
+  } catch (err) {
+    return {
+      mode: 'evolution',
+      status: 'error',
+      qrDataUrl: null,
+      pairingCode: null,
+      phoneNumber: null,
+      pushName: null,
+      lastError:
+        err instanceof Error
+          ? `Falha ao consultar API Externa: ${err.message}`
+          : 'Falha ao consultar API Externa.',
+      detail: null,
+      updatedAt: Date.now(),
+    };
+  }
+}
+
+async function connectEvolution(): Promise<WhatsAppState> {
+  const cfg = readWhatsAppGatewayConfig();
+  if (!cfg.apiUrl || !cfg.apiKey || !cfg.instanceName) {
+    return {
+      mode: 'evolution',
+      status: 'error',
+      qrDataUrl: null,
+      pairingCode: null,
+      phoneNumber: null,
+      pushName: null,
+      lastError: 'Informe URL da API, Instância e API Key antes de gerar o QR Code.',
+      detail: null,
+      updatedAt: Date.now(),
+    };
+  }
+
+  let res = await fetchEvolutionJson(
+    `${cfg.apiUrl}/instance/connect/${encodeURIComponent(cfg.instanceName)}`,
+    cfg.apiKey
+  );
+
+  // Create instance automatically if it does not exist yet
+  if (res.status === 404) {
+    res = await fetchEvolutionJson(`${cfg.apiUrl}/instance/create`, cfg.apiKey, {
+      method: 'POST',
+      body: JSON.stringify({
+        instanceName: cfg.instanceName,
+        qrcode: true,
+        integration: 'WHATSAPP-BAILEYS',
+      }),
+    });
+  }
+
+  const qrObj = (res.data.qrcode || res.data) as Record<string, unknown>;
+  const qrDataUrl = normalizeQrDataUrl(qrObj?.base64 || res.data.base64);
+  const pairingCode =
+    typeof qrObj?.pairingCode === 'string'
+      ? qrObj.pairingCode
+      : typeof res.data.pairingCode === 'string'
+        ? res.data.pairingCode
+        : null;
+
+  const instState = String(
+    ((res.data.instance || {}) as Record<string, unknown>).state || res.data.state || ''
+  ).toLowerCase();
+
+  if (instState === 'open' || instState === 'connected') {
+    waState.mode = 'evolution';
+    waState.status = 'connected';
+    waState.qrDataUrl = null;
+    waState.pushName = `Evolution · ${cfg.instanceName}`;
+    waState.lastError = null;
+    waState.detail = 'Gateway externo conectado.';
+    waState.updatedAt = Date.now();
+    return { ...waState };
+  }
+
+  if (res.ok && qrDataUrl) {
+    waState.mode = 'evolution';
+    waState.status = 'qr';
+    waState.qrDataUrl = qrDataUrl;
+    waState.pairingCode = pairingCode;
+    waState.lastError = null;
+    waState.detail = 'QR Code recebido da API Externa. Escaneie pelo celular.';
+    waState.updatedAt = Date.now();
+    return { ...waState };
+  }
+
+  return {
+    mode: 'evolution',
+    status: 'error',
+    qrDataUrl: null,
+    pairingCode: null,
+    phoneNumber: null,
+    pushName: null,
+    lastError:
+      String(res.data.message || res.data.error || '') ||
+      `API Externa retornou HTTP ${res.status} sem QR Code.`,
+    detail: null,
+    updatedAt: Date.now(),
+  };
+}
+
+async function sendWhatsAppMessageUnified(phone: string, text: string): Promise<string> {
+  const cfg = readWhatsAppGatewayConfig();
+  if (cfg.mode === 'evolution') {
+    if (!cfg.apiUrl || !cfg.apiKey || !cfg.instanceName) {
+      throw new Error('Configure a API Externa antes de enviar mensagens.');
+    }
+    const candidates = buildPhoneCandidates(phone);
+    if (candidates.length === 0) {
+      throw new Error('Número de WhatsApp inválido.');
+    }
+    const res = await fetchEvolutionJson(
+      `${cfg.apiUrl}/message/sendText/${encodeURIComponent(cfg.instanceName)}`,
+      cfg.apiKey,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          number: candidates[0],
+          text,
+          options: { delay: 400 },
+        }),
+      }
+    );
+    if (!res.ok) {
+      throw new Error(
+        String(res.data.message || res.data.error || '') ||
+          `Erro HTTP ${res.status} na API Externa.`
+      );
+    }
+    return `${candidates[0]}@s.whatsapp.net`;
+  }
+
+  if (waState.status !== 'connected' || !waSocket) {
+    throw new Error('WhatsApp não conectado via QR Code.');
+  }
+  const jid = await resolveWhatsAppJid(phone);
+  await waSocket.sendMessage(jid, { text });
+  return jid;
 }
 
 function buildPhoneCandidates(rawPhone: string): string[] {
@@ -948,14 +1274,95 @@ app.put('/api/admin/settings', requireManager, (req, res) => {
   res.json(saved);
 });
 
-app.get('/api/whatsapp/status', requireManager, (_req, res) => {
-  res.json({ ...waState });
+app.get('/api/whatsapp/config', requireManager, (_req, res) => {
+  const cfg = readWhatsAppGatewayConfig();
+  res.json({
+    mode: cfg.mode,
+    apiUrl: cfg.apiUrl,
+    instanceName: cfg.instanceName,
+    hasApiKey: Boolean(cfg.apiKey),
+    apiKeyPreview:
+      cfg.apiKey.length >= 6 ? `••••${cfg.apiKey.slice(-4)}` : cfg.apiKey ? '••••' : '',
+  });
+});
+
+app.post('/api/whatsapp/config', requireManager, async (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const current = readWhatsAppGatewayConfig();
+  const mode = body.mode === 'evolution' ? 'evolution' : 'baileys';
+
+  let apiUrl = current.apiUrl;
+  if (body.apiUrl !== undefined) {
+    const rawUrl = String(body.apiUrl || '').trim();
+    if (!rawUrl) {
+      apiUrl = '';
+    } else {
+      const cleanUrl = sanitizeGatewayUrl(rawUrl);
+      if (!cleanUrl) {
+        res.status(400).json({
+          error: 'Informe uma URL HTTPS/HTTP pública válida para a API Externa.',
+        });
+        return;
+      }
+      apiUrl = cleanUrl;
+    }
+  }
+
+  const instanceRaw =
+    body.instanceName !== undefined ? String(body.instanceName || '').trim() : current.instanceName;
+  const instanceName = instanceRaw.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64) || 'eskimofood';
+  const apiKey =
+    typeof body.apiKey === 'string' && body.apiKey.trim()
+      ? body.apiKey.trim().slice(0, 240)
+      : current.apiKey;
+
+  const saved = writeWhatsAppGatewayConfig({
+    mode,
+    apiUrl,
+    instanceName,
+    apiKey,
+    updatedAt: new Date().toISOString(),
+  });
+
+  if (mode === 'evolution') {
+    await disconnectWhatsApp().catch(() => undefined);
+    waState.mode = 'evolution';
+  } else {
+    waState.mode = 'baileys';
+    waState.lastError = null;
+    waState.detail = null;
+  }
+
+  res.json({
+    mode: saved.mode,
+    apiUrl: saved.apiUrl,
+    instanceName: saved.instanceName,
+    hasApiKey: Boolean(saved.apiKey),
+    apiKeyPreview:
+      saved.apiKey.length >= 6 ? `••••${saved.apiKey.slice(-4)}` : saved.apiKey ? '••••' : '',
+  });
+});
+
+app.get('/api/whatsapp/status', requireManager, async (_req, res) => {
+  const cfg = readWhatsAppGatewayConfig();
+  if (cfg.mode === 'evolution') {
+    const status = await getEvolutionStatus();
+    res.json(status);
+    return;
+  }
+  res.json({ ...waState, mode: 'baileys' });
 });
 
 app.post('/api/whatsapp/connect', requireManager, async (req, res) => {
   try {
+    const cfg = readWhatsAppGatewayConfig();
+    if (cfg.mode === 'evolution') {
+      const state = await connectEvolution();
+      res.json(state);
+      return;
+    }
     const forceFresh = Boolean(req.body?.fresh);
-    const state = await connectWhatsApp(forceFresh);
+    const state = triggerWhatsAppConnectAsync(forceFresh);
     res.json(state);
   } catch (err) {
     res.status(500).json({
@@ -965,6 +1372,14 @@ app.post('/api/whatsapp/connect', requireManager, async (req, res) => {
 });
 
 app.post('/api/whatsapp/pairing-code', requireManager, async (req, res) => {
+  const cfg = readWhatsAppGatewayConfig();
+  if (cfg.mode === 'evolution') {
+    res.status(400).json({
+      error: 'O código de 8 dígitos é apenas para o modo direto no servidor. No modo API Externa, use o botão Gerar QR Code.',
+    });
+    return;
+  }
+
   const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
   const candidates = buildPhoneCandidates(rawPhone);
   if (candidates.length === 0) {
@@ -972,37 +1387,58 @@ app.post('/api/whatsapp/pairing-code', requireManager, async (req, res) => {
     return;
   }
 
-  await connectWhatsApp(true);
-  if (!waSocket) {
-    res.status(500).json({ error: 'Não foi possível iniciar sessão do WhatsApp.' });
+  triggerWhatsAppConnectAsync(true);
+  await waitForQrOrStateChange(9000);
+
+  if (waState.status === 'error' || !waSocket) {
+    res.status(500).json({
+      error: waState.lastError || 'Não foi possível abrir o túnel com o WhatsApp Web.',
+    });
     return;
   }
 
   try {
     const code = await waSocket.requestPairingCode(candidates[0]);
-    waState.pairingCode = code;
+    const formatted = code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+    waState.pairingCode = formatted;
+    waState.detail = 'Código de pareamento gerado. Digite no WhatsApp do celular.';
     waState.updatedAt = Date.now();
-    res.json({ ...waState, pairingCode: code });
+    res.json({ ...waState, pairingCode: formatted });
   } catch (err) {
     res.status(500).json({
       error:
         err instanceof Error
           ? err.message
-          : 'Erro ao gerar código de pareamento. Tente via QR Code.',
+          : 'Erro ao gerar código de pareamento. Tente via QR Code ou API Externa.',
     });
   }
 });
 
 app.post('/api/whatsapp/disconnect', requireManager, async (_req, res) => {
+  const cfg = readWhatsAppGatewayConfig();
+  if (cfg.mode === 'evolution') {
+    if (cfg.apiUrl && cfg.apiKey && cfg.instanceName) {
+      await fetchEvolutionJson(
+        `${cfg.apiUrl}/instance/logout/${encodeURIComponent(cfg.instanceName)}`,
+        cfg.apiKey,
+        { method: 'DELETE' }
+      ).catch(() => undefined);
+    }
+    waState.mode = 'evolution';
+    waState.status = 'disconnected';
+    waState.qrDataUrl = null;
+    waState.pairingCode = null;
+    waState.lastError = null;
+    waState.detail = 'Sessão encerrada na API Externa.';
+    res.json({ ...waState });
+    return;
+  }
+
   await disconnectWhatsApp();
   res.json({ ...waState });
 });
 
 app.post('/api/whatsapp/send-test', requireManager, async (req, res) => {
-  if (waState.status !== 'connected' || !waSocket) {
-    res.status(409).json({ error: 'Conecte o WhatsApp escaneando o QR Code primeiro.' });
-    return;
-  }
   const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
   const text =
     typeof req.body?.message === 'string' && req.body.message.trim()
@@ -1015,8 +1451,7 @@ app.post('/api/whatsapp/send-test', requireManager, async (req, res) => {
   }
 
   try {
-    const jid = await resolveWhatsAppJid(phone);
-    await waSocket.sendMessage(jid, { text });
+    const jid = await sendWhatsAppMessageUnified(phone, text);
     res.json({ ok: true, jid });
   } catch (err) {
     res.status(500).json({
@@ -1062,21 +1497,14 @@ app.post('/api/whatsapp/send-receipt', requireManager, async (req, res) => {
 
   const formattedMessage = formatReceiptMessage(sanitized);
 
-  if (waState.status !== 'connected' || !waSocket) {
-    res.status(409).json({
-      error: 'WhatsApp não conectado via QR Code.',
-      fallbackMessage: formattedMessage,
-    });
-    return;
-  }
-
   try {
-    const jid = await resolveWhatsAppJid(sanitized.phone);
-    await waSocket.sendMessage(jid, { text: formattedMessage });
+    const jid = await sendWhatsAppMessageUnified(sanitized.phone, formattedMessage);
     res.json({ ok: true, jid, messagePreview: formattedMessage });
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Falha ao enviar comprovante no WhatsApp.',
+    const message = err instanceof Error ? err.message : 'Falha ao enviar comprovante no WhatsApp.';
+    const status = message.includes('não conectado') ? 409 : 500;
+    res.status(status).json({
+      error: message,
       fallbackMessage: formattedMessage,
     });
   }
@@ -1144,21 +1572,14 @@ app.post('/api/whatsapp/send-status', requireManager, async (req, res) => {
     return;
   }
 
-  if (waState.status !== 'connected' || !waSocket) {
-    res.status(409).json({
-      error: 'WhatsApp não conectado via QR Code.',
-      fallbackMessage: message,
-    });
-    return;
-  }
-
   try {
-    const jid = await resolveWhatsAppJid(phone);
-    await waSocket.sendMessage(jid, { text: message });
+    const jid = await sendWhatsAppMessageUnified(phone, message);
     res.json({ ok: true, jid, messagePreview: message });
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Falha ao enviar atualização no WhatsApp.',
+    const errMsg = err instanceof Error ? err.message : 'Falha ao enviar atualização no WhatsApp.';
+    const status = errMsg.includes('não conectado') ? 409 : 500;
+    res.status(status).json({
+      error: errMsg,
       fallbackMessage: message,
     });
   }
@@ -1200,8 +1621,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`EskimóFood server running on http://0.0.0.0:${PORT}`);
-    if (fs.existsSync(path.join(AUTH_DIR, 'creds.json'))) {
-      void connectWhatsApp(false);
+    if (
+      readWhatsAppGatewayConfig().mode === 'baileys' &&
+      fs.existsSync(path.join(AUTH_DIR, 'creds.json'))
+    ) {
+      void startBaileysConnection(false);
     }
   });
 }

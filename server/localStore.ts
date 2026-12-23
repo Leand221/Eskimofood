@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   DEFAULT_DELIVERY_ZONES,
@@ -11,6 +12,7 @@ import type {
   Product,
   ProductGroup,
   StoreSettings,
+  WhatsAppProviderMode,
 } from '../src/types.ts';
 
 export interface LocalStoreData {
@@ -21,8 +23,34 @@ export interface LocalStoreData {
   updatedAt: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+export interface WhatsAppGatewayConfig {
+  mode: WhatsAppProviderMode;
+  apiUrl: string;
+  instanceName: string;
+  apiKey: string;
+  updatedAt: string;
+}
+
+export function resolveWritableDir(preferredDir: string, tmpFolderName: string): string {
+  try {
+    fs.mkdirSync(preferredDir, { recursive: true });
+    const probe = path.join(preferredDir, `.probe_${process.pid}`);
+    fs.writeFileSync(probe, 'ok', 'utf-8');
+    fs.unlinkSync(probe);
+    return preferredDir;
+  } catch {
+    const fallbackDir = path.join(os.tmpdir(), tmpFolderName);
+    fs.mkdirSync(fallbackDir, { recursive: true });
+    return fallbackDir;
+  }
+}
+
+const DATA_DIR = resolveWritableDir(
+  path.resolve(process.cwd(), 'data'),
+  'eskimofood-data'
+);
 const STORE_FILE = path.join(DATA_DIR, 'store.json');
+const WA_CONFIG_FILE = path.join(DATA_DIR, 'whatsapp-gateway.json');
 
 function createDefaultStoreData(): LocalStoreData {
   return {
@@ -133,4 +161,46 @@ export function resetCatalogDefaults(): Pick<
 
 export function resetZonesDefaults(): DeliveryZone[] {
   return createDefaultStoreData().deliveryZones;
+}
+
+export function readWhatsAppGatewayConfig(): WhatsAppGatewayConfig {
+  const fallback: WhatsAppGatewayConfig = {
+    mode: 'baileys',
+    apiUrl: '',
+    instanceName: 'eskimofood',
+    apiKey: '',
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    if (!fs.existsSync(WA_CONFIG_FILE)) return fallback;
+    const raw = fs.readFileSync(WA_CONFIG_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<WhatsAppGatewayConfig>;
+    return {
+      mode: parsed.mode === 'evolution' ? 'evolution' : 'baileys',
+      apiUrl: typeof parsed.apiUrl === 'string' ? parsed.apiUrl : '',
+      instanceName:
+        typeof parsed.instanceName === 'string' && parsed.instanceName.trim()
+          ? parsed.instanceName.trim()
+          : 'eskimofood',
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+      updatedAt:
+        typeof parsed.updatedAt === 'string' ? parsed.updatedAt : fallback.updatedAt,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeWhatsAppGatewayConfig(
+  cfg: WhatsAppGatewayConfig
+): WhatsAppGatewayConfig {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const next: WhatsAppGatewayConfig = {
+    ...cfg,
+    updatedAt: new Date().toISOString(),
+  };
+  const tmpFile = `${WA_CONFIG_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), 'utf-8');
+  fs.renameSync(tmpFile, WA_CONFIG_FILE);
+  return next;
 }

@@ -137,12 +137,24 @@ export interface DeliveryRecognitionResult {
   matchedRadiusKm?: number | null;
 }
 
+export type WhatsAppProviderMode = 'baileys' | 'evolution';
+
 export interface WhatsAppState {
+  mode?: WhatsAppProviderMode;
   status: 'disconnected' | 'connecting' | 'qr' | 'connected' | 'error';
   qrDataUrl: string | null;
   pairingCode?: string | null;
   phoneNumber: string | null;
   pushName: string | null;
   lastError: string | null;
+  detail?: string | null;
   updatedAt: number;
+}
+
+export interface WhatsAppGatewayConfigSummary {
+  mode: WhatsAppProviderMode;
+  apiUrl: string;
+  instanceName: string;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
 }

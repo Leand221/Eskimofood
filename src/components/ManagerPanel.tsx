@@ -95,6 +95,8 @@ import type {
   ProductCategory,
   ProductGroup,
   StoreSettings,
+  WhatsAppGatewayConfigSummary,
+  WhatsAppProviderMode,
   WhatsAppState,
 } from '../types';
 
@@ -275,15 +277,27 @@ export function ManagerPanel({
     waFallbackUrl?: string;
   } | null>(null);
 
-  // WhatsApp QR API state
+  // WhatsApp Dual-Engine API state
   const [waState, setWaState] = useState<WhatsAppState>({
+    mode: 'baileys',
     status: 'disconnected',
     qrDataUrl: null,
     phoneNumber: null,
     pushName: null,
     lastError: null,
+    detail: null,
     updatedAt: Date.now(),
   });
+  const [waConfig, setWaConfig] = useState<WhatsAppGatewayConfigSummary>({
+    mode: 'baileys',
+    apiUrl: '',
+    instanceName: 'eskimofood',
+    hasApiKey: false,
+    apiKeyPreview: '',
+  });
+  const [waApiKeyDraft, setWaApiKeyDraft] = useState('');
+  const [savingWaConfig, setSavingWaConfig] = useState(false);
+  const [waConfigNotice, setWaConfigNotice] = useState('');
   const [waLoading, setWaLoading] = useState(false);
   const [waServerOffline, setWaServerOffline] = useState(false);
   const [pairingPhone, setPairingPhone] = useState('');
@@ -585,12 +599,35 @@ export function ManagerPanel({
     return err instanceof Error && err.message ? err.message : fallback;
   }, []);
 
+  const fetchWaConfig = useCallback(async () => {
+    if (!user || !isAdminVerified) return;
+    try {
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/whatsapp/config', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
+        },
+      });
+      const data = await parseApiJson<WhatsAppGatewayConfigSummary>(resp);
+      setWaServerOffline(false);
+      if (resp.ok) {
+        setWaConfig(data);
+      }
+    } catch {
+      // Handled by fetchWaStatus when WhatsApp tab is active
+    }
+  }, [user, isAdminVerified, parseApiJson]);
+
   const fetchWaStatus = useCallback(async () => {
     if (!user || !isAdminVerified) return;
     try {
       const token = await user.getIdToken();
       const resp = await fetch('/api/whatsapp/status', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
+        },
       });
       const data = await parseApiJson<WhatsAppState>(resp);
       setWaServerOffline(false);
@@ -622,8 +659,9 @@ export function ManagerPanel({
 
   useEffect(() => {
     if (!user || !isAdminVerified) return;
+    void fetchWaConfig();
     void fetchWaStatus();
-  }, [user, isAdminVerified, fetchWaStatus]);
+  }, [user, isAdminVerified, fetchWaConfig, fetchWaStatus]);
 
   // Poll WhatsApp status every 1s while QR/connecting or on WhatsApp tab
   useEffect(() => {
@@ -761,6 +799,76 @@ export function ManagerPanel({
     }
   }
 
+  async function handleSwitchWaMode(nextMode: WhatsAppProviderMode) {
+    if (!user) return;
+    setSavingWaConfig(true);
+    setWaConfigNotice('');
+    try {
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/whatsapp/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
+        },
+        body: JSON.stringify({ mode: nextMode }),
+      });
+      const data = await parseApiJson<WhatsAppGatewayConfigSummary>(resp);
+      setWaServerOffline(false);
+      if (resp.ok) {
+        setWaConfig(data);
+        await fetchWaStatus();
+      } else {
+        setWaConfigNotice(data.error || 'Não foi possível alternar o modo.');
+      }
+    } catch (err) {
+      setWaServerOffline(true);
+      setWaConfigNotice(formatWaFetchError(err, 'Erro ao salvar modo WhatsApp.'));
+    } finally {
+      setSavingWaConfig(false);
+    }
+  }
+
+  async function handleSaveEvolutionConfig(e: React.FormEvent) {
+    e.preventDefault();
+    if (!user) return;
+    setSavingWaConfig(true);
+    setWaConfigNotice('');
+    try {
+      const token = await user.getIdToken();
+      const resp = await fetch('/api/whatsapp/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
+        },
+        body: JSON.stringify({
+          mode: 'evolution',
+          apiUrl: waConfig.apiUrl,
+          instanceName: waConfig.instanceName,
+          apiKey: waApiKeyDraft.trim() || undefined,
+        }),
+      });
+      const data = await parseApiJson<WhatsAppGatewayConfigSummary>(resp);
+      setWaServerOffline(false);
+      if (resp.ok) {
+        setWaConfig(data);
+        setWaApiKeyDraft('');
+        setWaConfigNotice('Configuração da API Externa salva! Agora clique em "Gerar QR Code".');
+        await fetchWaStatus();
+      } else {
+        setWaConfigNotice(data.error || 'Erro ao salvar configuração da API.');
+      }
+    } catch (err) {
+      setWaServerOffline(true);
+      setWaConfigNotice(formatWaFetchError(err, 'Erro ao comunicar com o servidor.'));
+    } finally {
+      setSavingWaConfig(false);
+    }
+  }
+
   async function handleConnectWhatsApp(fresh = false) {
     if (!user) return;
     setWaLoading(true);
@@ -772,6 +880,7 @@ export function ManagerPanel({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
         },
         body: JSON.stringify({ fresh }),
       });
@@ -814,6 +923,7 @@ export function ManagerPanel({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
         },
         body: JSON.stringify({ phone: pairingPhone }),
       });
@@ -850,7 +960,10 @@ export function ManagerPanel({
       const token = await user.getIdToken();
       const resp = await fetch('/api/whatsapp/disconnect', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
+        },
       });
       const data = await parseApiJson<WhatsAppState>(resp);
       setWaServerOffline(false);
@@ -880,6 +993,7 @@ export function ManagerPanel({
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'X-Firebase-Token': token,
         },
         body: JSON.stringify({ phone: testPhone }),
       });
@@ -980,6 +1094,7 @@ export function ManagerPanel({
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
+            'X-Firebase-Token': token,
           },
           body: JSON.stringify(payload),
         });
@@ -1043,6 +1158,7 @@ export function ManagerPanel({
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
+        'X-Firebase-Token': token,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -3607,25 +3723,51 @@ export function ManagerPanel({
           {/* TAB 5: WHATSAPP QR API */}
           {activeTab === 'whatsapp' && (
             <section className="space-y-6">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-neutral-900">
-                  Integração WhatsApp via QR Code
-                </h1>
-                <p className="text-sm text-neutral-500">
-                  Conecte o WhatsApp da sorveteria escaneando o QR Code. Ao aceitar qualquer pedido, o comprovante e o tempo estimado vão direto para o cliente.
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl font-bold text-neutral-900">
+                    Integração WhatsApp via QR Code
+                  </h1>
+                  <p className="text-sm text-neutral-500">
+                    Conecte o WhatsApp da sorveteria direto pelo servidor ou usando uma API Externa (Evolution API).
+                  </p>
+                </div>
+
+                <div className="inline-flex bg-neutral-100 p-1 rounded-xl border border-neutral-200 self-start">
+                  <button
+                    type="button"
+                    disabled={savingWaConfig}
+                    onClick={() => handleSwitchWaMode('baileys')}
+                    className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                      waConfig.mode === 'baileys'
+                        ? 'bg-white text-neutral-900 shadow-xs'
+                        : 'text-neutral-600 hover:text-neutral-900'
+                    }`}
+                  >
+                    QR Direto (Servidor)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingWaConfig}
+                    onClick={() => handleSwitchWaMode('evolution')}
+                    className={`px-3.5 py-2 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                      waConfig.mode === 'evolution'
+                        ? 'bg-white text-neutral-900 shadow-xs'
+                        : 'text-neutral-600 hover:text-neutral-900'
+                    }`}
+                  >
+                    API Externa (Evolution)
+                  </button>
+                </div>
               </div>
 
               {waServerOffline && (
                 <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-900 space-y-1.5">
                   <p className="font-bold text-sm">
-                    Servidor Node.js do WhatsApp não encontrado nesta hospedagem
+                    Servidor Node.js (`/api/whatsapp`) sem resposta nesta hospedagem
                   </p>
                   <p>
-                    O QR Code automático precisa do servidor Node.js rodando (<strong>npm run build</strong> + <strong>npm start</strong>). Se o site foi publicado na Hostinger como <strong>Site Estático / Vite</strong>, essa aba não consegue conectar ao <code>/api/whatsapp</code>.
-                  </p>
-                  <p className="text-amber-800">
-                    Enquanto isso, os pedidos chegam normalmente no painel e o envio manual pelo botão <strong>WhatsApp (wa.me)</strong> continua funcionando em todos os pedidos.
+                    Confirme na Hostinger que o **Arquivo de entrada** está como <code>server.js</code> e o **Comando de construção** como <code>npm run build</code>. Enquanto estiver offline, o envio manual pelo botão <strong>WhatsApp (wa.me)</strong> segue funcionando normalmente.
                   </p>
                 </div>
               )}
@@ -3645,6 +3787,9 @@ export function ManagerPanel({
                           {waState.pushName || 'EskimóFood'}
                           {waState.phoneNumber ? ` · +${waState.phoneNumber}` : ''}
                         </p>
+                        {waState.detail && (
+                          <p className="text-xs text-green-700 mt-1">{waState.detail}</p>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -3688,12 +3833,15 @@ export function ManagerPanel({
                       <div>
                         <h2 className="font-display text-lg font-bold text-neutral-900">
                           {waState.status === 'connecting'
-                            ? 'Gerando QR Code...'
+                            ? 'Conectando ao WhatsApp...'
                             : 'WhatsApp Desconectado'}
                         </h2>
-                        <p className="text-xs text-neutral-600 mt-1 max-w-xs">
+                        <p className="text-xs text-neutral-600 mt-1 max-w-sm">
                           {waState.lastError ||
-                            'Clique abaixo para gerar o QR Code oficial e vincular o número da EskimóFood.'}
+                            waState.detail ||
+                            (waConfig.mode === 'evolution'
+                              ? 'Salve a URL, Instância e API Key ao lado e clique abaixo para gerar o QR Code.'
+                              : 'Clique abaixo para gerar o QR Code e vincular o número da EskimóFood.')}
                         </p>
                       </div>
                       <button
@@ -3707,92 +3855,193 @@ export function ManagerPanel({
                           : 'Gerar QR Code WhatsApp'}
                       </button>
 
-                      <form
-                        onSubmit={handleRequestPairingCode}
-                        className="w-full pt-4 mt-2 border-t border-neutral-100 space-y-2.5 text-left"
-                      >
-                        <p className="text-xs font-semibold text-neutral-700">
-                          Ou conectar pelo número (código de 8 dígitos):
-                        </p>
-                        <div className="flex gap-2">
-                          <input
-                            type="tel"
-                            required
-                            value={pairingPhone}
-                            onChange={(e) => setPairingPhone(formatPhoneBR(e.target.value))}
-                            placeholder="(11) 99999-8888"
-                            className="flex-1 px-3 py-2 text-xs border border-neutral-300 rounded-lg tabular-nums"
-                          />
-                          <button
-                            type="submit"
-                            disabled={waLoading}
-                            className="px-3.5 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-lg cursor-pointer whitespace-nowrap"
-                          >
-                            Gerar Código
-                          </button>
-                        </div>
-                        {waState.pairingCode && (
-                          <div className="p-3 bg-yellow-50 border border-yellow-300 rounded-xl text-center">
-                            <p className="text-[11px] text-neutral-700">
-                              Digite este código no WhatsApp &rarr; Aparelhos conectados &rarr; Conectar com número:
-                            </p>
-                            <p className="font-mono text-xl font-extrabold tracking-widest text-red-600 mt-1">
-                              {waState.pairingCode}
-                            </p>
+                      {waState.status === 'error' && waConfig.mode === 'baileys' && (
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchWaMode('evolution')}
+                          className="text-xs font-bold text-red-600 hover:underline cursor-pointer"
+                        >
+                          Hospedagem bloqueou conexão direta? Usar API Externa (Evolution) &rarr;
+                        </button>
+                      )}
+
+                      {waConfig.mode === 'baileys' && (
+                        <form
+                          onSubmit={handleRequestPairingCode}
+                          className="w-full pt-4 mt-2 border-t border-neutral-100 space-y-2.5 text-left"
+                        >
+                          <p className="text-xs font-semibold text-neutral-700">
+                            Ou conectar pelo número (código de 8 dígitos):
+                          </p>
+                          <div className="flex gap-2">
+                            <input
+                              type="tel"
+                              required
+                              value={pairingPhone}
+                              onChange={(e) => setPairingPhone(formatPhoneBR(e.target.value))}
+                              placeholder="(11) 99999-8888"
+                              className="flex-1 px-3 py-2 text-xs border border-neutral-300 rounded-lg tabular-nums"
+                            />
+                            <button
+                              type="submit"
+                              disabled={waLoading}
+                              className="px-3.5 py-2 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-lg cursor-pointer whitespace-nowrap"
+                            >
+                              Gerar Código
+                            </button>
                           </div>
-                        )}
-                      </form>
+                          {waState.pairingCode && (
+                            <div className="p-3 bg-yellow-50 border border-yellow-300 rounded-xl text-center">
+                              <p className="text-[11px] text-neutral-700">
+                                Digite este código no WhatsApp &rarr; Aparelhos conectados &rarr; Conectar com número:
+                              </p>
+                              <p className="font-mono text-xl font-extrabold tracking-widest text-red-600 mt-1">
+                                {waState.pairingCode}
+                              </p>
+                            </div>
+                          )}
+                        </form>
+                      )}
                     </>
                   )}
                 </div>
 
-                <div className="bg-white border border-neutral-200 rounded-2xl p-6 space-y-5">
-                  <div>
-                    <h2 className="font-display text-base font-bold text-neutral-900">
-                      Testar Envio de Mensagem
-                    </h2>
-                    <p className="text-xs text-neutral-500 mt-1">
-                      Envie uma mensagem rápida para validar a entrega instantânea antes de abrir a loja.
-                    </p>
-                  </div>
-
-                  <form onSubmit={handleSendTestWhatsApp} className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-medium text-neutral-700 mb-1">
-                        Número WhatsApp de destino
-                      </label>
-                      <input
-                        type="tel"
-                        required
-                        value={testPhone}
-                        onChange={(e) => setTestPhone(formatPhoneBR(e.target.value))}
-                        placeholder="(11) 99999-8888"
-                        className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg tabular-nums"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={waState.status !== 'connected'}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg cursor-pointer"
+                <div className="space-y-6">
+                  {waConfig.mode === 'evolution' && (
+                    <form
+                      onSubmit={handleSaveEvolutionConfig}
+                      className="bg-white border border-neutral-200 rounded-2xl p-6 space-y-4"
                     >
-                      <Send className="w-3.5 h-3.5" />
-                      Enviar Mensagem de Teste
-                    </button>
-                    {testStatusMsg && (
-                      <p className="text-xs font-medium text-neutral-700">
-                        {testStatusMsg}
-                      </p>
-                    )}
-                  </form>
+                      <div>
+                        <h2 className="font-display text-base font-bold text-neutral-900">
+                          Configurar API Externa (Evolution API)
+                        </h2>
+                        <p className="text-xs text-neutral-500 mt-1">
+                          Ideal se a hospedagem compartilhada dormir ou bloquear WebSockets diretos. A conexão fica 100% estável via HTTPS.
+                        </p>
+                      </div>
 
-                  <div className="pt-4 border-t border-neutral-100 text-xs text-neutral-600 space-y-1.5">
-                    <p className="font-semibold text-neutral-900">
-                      O que o cliente recebe ao aceitar o pedido:
-                    </p>
-                    <p>• Número do pedido e confirmação imediata</p>
-                    <p>• Tempo estimado de entrega selecionado por você</p>
-                    <p>• Comprovante detalhado com itens, taxa de entrega e total</p>
-                    <p>• Forma de pagamento escolhida na entrega e endereço</p>
+                      <div className="space-y-3">
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-700 mb-1">
+                            URL da API (https://...)
+                          </label>
+                          <input
+                            type="url"
+                            required
+                            value={waConfig.apiUrl}
+                            onChange={(e) =>
+                              setWaConfig((prev) => ({ ...prev, apiUrl: e.target.value }))
+                            }
+                            placeholder="https://sua-evolution-api.com"
+                            className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-medium text-neutral-700 mb-1">
+                              Nome da Instância
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={waConfig.instanceName}
+                              onChange={(e) =>
+                                setWaConfig((prev) => ({
+                                  ...prev,
+                                  instanceName: e.target.value,
+                                }))
+                              }
+                              placeholder="eskimofood"
+                              className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-medium text-neutral-700 mb-1">
+                              API Key {waConfig.hasApiKey ? `(${waConfig.apiKeyPreview})` : '*'}
+                            </label>
+                            <input
+                              type="password"
+                              required={!waConfig.hasApiKey}
+                              value={waApiKeyDraft}
+                              onChange={(e) => setWaApiKeyDraft(e.target.value)}
+                              placeholder={
+                                waConfig.hasApiKey
+                                  ? 'Deixe em branco para manter'
+                                  : 'Cole sua apikey'
+                              }
+                              className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3">
+                        <button
+                          type="submit"
+                          disabled={savingWaConfig}
+                          className="px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-60 text-white text-xs font-bold rounded-lg cursor-pointer"
+                        >
+                          {savingWaConfig ? 'Salvando...' : 'Salvar Configuração API'}
+                        </button>
+                        {waConfigNotice && (
+                          <p className="text-xs font-medium text-neutral-700">
+                            {waConfigNotice}
+                          </p>
+                        )}
+                      </div>
+                    </form>
+                  )}
+
+                  <div className="bg-white border border-neutral-200 rounded-2xl p-6 space-y-5">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-neutral-900">
+                        Testar Envio de Mensagem
+                      </h2>
+                      <p className="text-xs text-neutral-500 mt-1">
+                        Envie uma mensagem rápida para validar a entrega instantânea antes de abrir a loja.
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleSendTestWhatsApp} className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-medium text-neutral-700 mb-1">
+                          Número WhatsApp de destino
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={testPhone}
+                          onChange={(e) => setTestPhone(formatPhoneBR(e.target.value))}
+                          placeholder="(11) 99999-8888"
+                          className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg tabular-nums"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={waState.status !== 'connected'}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold rounded-lg cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Enviar Mensagem de Teste
+                      </button>
+                      {testStatusMsg && (
+                        <p className="text-xs font-medium text-neutral-700">
+                          {testStatusMsg}
+                        </p>
+                      )}
+                    </form>
+
+                    <div className="pt-4 border-t border-neutral-100 text-xs text-neutral-600 space-y-1.5">
+                      <p className="font-semibold text-neutral-900">
+                        O que o cliente recebe ao aceitar o pedido:
+                      </p>
+                      <p>• Número do pedido e confirmação imediata</p>
+                      <p>• Tempo estimado de entrega selecionado por você</p>
+                      <p>• Comprovante detalhado com itens, taxa de entrega e total</p>
+                      <p>• Forma de pagamento escolhida na entrega e endereço</p>
+                    </div>
                   </div>
                 </div>
               </div>
