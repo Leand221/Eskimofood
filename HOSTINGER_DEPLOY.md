@@ -16,24 +16,27 @@ Use o botão **GitHub** exibido no chat para conectar ou sincronizar este reposi
 
 Escolha a opção correspondente ao seu plano na Hostinger:
 
-### Opção A: Hostinger Node.js Web App / Cloud / VPS (Completa)
-Mantém o servidor Express + APIs + conexão WhatsApp por QR Code funcionando.
+### Opção A: Hostinger Node.js Web App (Completa — com WhatsApp QR Code)
+⚠️ **Importante:** na tela da Hostinger, **não deixe `Configuração predefinida` como `Vite`**. O preset `Vite` publica só a pasta estática `dist/` e **não inicia o servidor `server.ts`** (causando erro de conexão no QR Code do WhatsApp e impedindo de salvar alterações do catálogo).
 
-- **Repositório GitHub:** selecione seu repositório e a branch (`main`)
-- **Versão do Node.js:** `22` (já definida em `package.json`)
-- **Comando de Build:** `npm run build`
-- **Comando de Inicialização (Start):** `npm start`
+Configure exatamente assim na Hostinger:
+- **Configuração predefinida (Framework):** `Express` *(ou `Personalizado / Node.js`)*
+- **Ramo (Branch):** `main` *(ou o nome da sua branch principal)*
+- **Versão do Node:** `22.x`
+- **Tempo de execução:** `Node.js`
+- **Comando de Build:** `npm run build` *(gera `dist/` e `server.js`)*
+- **Arquivo de entrada / Comando de início:** `server.js` *(ou `npm start`)*
 - **Porta:** automática via `process.env.PORT` (padrão `3000`)
-- **Variável de ambiente opcional:** `EXTRA_ADMIN_EMAILS` (para adicionar outros e-mails Google além de `leandguitar22@gmail.com`)
+- **Variável de ambiente opcional:** `EXTRA_ADMIN_EMAILS` (para adicionar outros e-mails além de `leandguitar22@gmail.com`)
 
-### Opção B: Hospedagem Compartilhada / Site Estático (Vite)
-Ideal se você estiver usando hospedagem web padrão sem Node.js ativo.
+### Opção B: Somente Site Estático (Preset `Vite`)
+Use esta opção apenas se você não quiser usar o WhatsApp automático por QR Code no servidor.
 
-- **Framework / Preset:** `Vite` ou `React`
+- **Configuração predefinida:** `Vite`
 - **Comando de Build:** `npm run build`
 - **Pasta de saída (Output directory):** `dist`
 - O arquivo `public/.htaccess` é copiado automaticamente para `dist/.htaccess` para garantir que todas as rotas funcionem sem erro 404.
-- **Observação:** o cardápio, mapa de raios, CEP, Firebase e envio do pedido pelo link direto `wa.me` no WhatsApp funcionam 100% no navegador. Apenas o pareamento de WhatsApp por QR Code no servidor depende da **Opção A (Node.js)**.
+- **Limitação do modo `Vite`:** apenas o recebimento de pedidos no Firebase e o envio manual pelo botão **WhatsApp (`wa.me`)** funcionam; o **QR Code automático no servidor (`/api/whatsapp`)** exige o preset **Express / Node.js** da Opção A.
 
 ---
 
