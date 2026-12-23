@@ -9,3 +9,4 @@ coverage/
 whatsapp-auth/
 data/
 server.js
+bun.lock
