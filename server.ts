@@ -280,12 +280,24 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
   waState.updatedAt = Date.now();
 
   try {
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
+  } catch {
+    connectInProgress = false;
+    waState.status = 'error';
+    waState.qrDataUrl = null;
+    waState.lastError =
+      'Sem permissão para criar a pasta de sessão do WhatsApp (whatsapp-auth) neste servidor.';
+    waState.updatedAt = Date.now();
+    return { ...waState };
+  }
+
+  try {
     const { state, saveCreds } = await baileys.useMultiFileAuthState(AUTH_DIR);
     let version: [number, number, number] = [2, 3000, 1058448691];
     try {
       const latest = await Promise.race([
         baileys.fetchLatestBaileysVersion(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
       ]);
       version = latest.version;
     } catch {
@@ -401,7 +413,7 @@ async function connectWhatsApp(forceFresh = false): Promise<WhatsAppState> {
       }
     });
 
-    await waitForQrOrStateChange(5500);
+    await waitForQrOrStateChange(1500);
   } catch (err) {
     waSocket = null;
     connectInProgress = false;
@@ -941,9 +953,15 @@ app.get('/api/whatsapp/status', requireManager, (_req, res) => {
 });
 
 app.post('/api/whatsapp/connect', requireManager, async (req, res) => {
-  const forceFresh = Boolean(req.body?.fresh);
-  const state = await connectWhatsApp(forceFresh);
-  res.json(state);
+  try {
+    const forceFresh = Boolean(req.body?.fresh);
+    const state = await connectWhatsApp(forceFresh);
+    res.json(state);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Falha ao iniciar conexão do WhatsApp.',
+    });
+  }
 });
 
 app.post('/api/whatsapp/pairing-code', requireManager, async (req, res) => {
@@ -1165,6 +1183,14 @@ async function startServer() {
   } else {
     app.all('/api/*', (_req, res) => {
       res.status(404).json({ error: 'Endpoint da API não encontrado.' });
+    });
+    app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+      if (req.path.startsWith('/api/')) {
+        console.error('[API Error]', err instanceof Error ? err.message : err);
+        res.status(500).json({ error: 'Erro interno no servidor da API.' });
+        return;
+      }
+      next(err);
     });
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {

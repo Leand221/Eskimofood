@@ -94,7 +94,10 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     fetch('/api/store/whatsapp-number')
-      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((resp) => {
+        const ct = resp.headers.get('content-type') || '';
+        return resp.ok && ct.includes('application/json') ? resp.json() : null;
+      })
       .then((data: { phoneNumber?: string | null } | null) => {
         if (!cancelled && data?.phoneNumber) {
           setConnectedStoreWhatsapp(data.phoneNumber);

@@ -285,6 +285,7 @@ export function ManagerPanel({
     updatedAt: Date.now(),
   });
   const [waLoading, setWaLoading] = useState(false);
+  const [waServerOffline, setWaServerOffline] = useState(false);
   const [pairingPhone, setPairingPhone] = useState('');
   const [testPhone, setTestPhone] = useState('');
   const [testStatusMsg, setTestStatusMsg] = useState('');
@@ -562,6 +563,28 @@ export function ManagerPanel({
     return unsubscribe;
   }, [authReady, user, isAdminVerified, purgeExpiredOrders]);
 
+  const parseApiJson = useCallback(async <T,>(resp: Response): Promise<T & { error?: string }> => {
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      const staticHint =
+        resp.status === 200 || resp.status === 404 || resp.status === 405
+          ? 'O servidor Node.js (/api) não está ativo nesta hospedagem. Na Hostinger, publique como "Node.js Web App" (npm run build + npm start) para usar o QR Code do WhatsApp.'
+          : `O servidor WhatsApp respondeu de forma inesperada (HTTP ${resp.status}). Verifique se o app Node.js está rodando na Hostinger e tente novamente.`;
+      throw new Error(`__NO_API__:${staticHint}`);
+    }
+    return (await resp.json()) as T & { error?: string };
+  }, []);
+
+  const formatWaFetchError = useCallback((err: unknown, fallback: string): string => {
+    if (err instanceof Error && err.message.startsWith('__NO_API__:')) {
+      return err.message.slice('__NO_API__:'.length);
+    }
+    if (err instanceof TypeError) {
+      return 'Sem resposta do servidor Node.js (/api/whatsapp). Verifique se o servidor está online e tente novamente.';
+    }
+    return err instanceof Error && err.message ? err.message : fallback;
+  }, []);
+
   const fetchWaStatus = useCallback(async () => {
     if (!user || !isAdminVerified) return;
     try {
@@ -569,7 +592,8 @@ export function ManagerPanel({
       const resp = await fetch('/api/whatsapp/status', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = (await resp.json()) as WhatsAppState & { error?: string };
+      const data = await parseApiJson<WhatsAppState>(resp);
+      setWaServerOffline(false);
       if (resp.ok) {
         setWaState(data);
       } else {
@@ -579,10 +603,22 @@ export function ManagerPanel({
           lastError: data.error || 'Falha ao consultar WhatsApp.',
         }));
       }
-    } catch {
-      // Ignore transient poll errors
+    } catch (err) {
+      if (activeTab === 'whatsapp') {
+        const msg = formatWaFetchError(
+          err,
+          'Servidor WhatsApp (/api) indisponível nesta hospedagem.'
+        );
+        setWaServerOffline(true);
+        setWaState((prev) => ({
+          ...prev,
+          status: prev.status === 'connected' ? 'disconnected' : 'error',
+          qrDataUrl: null,
+          lastError: msg,
+        }));
+      }
     }
-  }, [user, isAdminVerified]);
+  }, [user, isAdminVerified, activeTab, parseApiJson, formatWaFetchError]);
 
   useEffect(() => {
     if (!user || !isAdminVerified) return;
@@ -591,7 +627,7 @@ export function ManagerPanel({
 
   // Poll WhatsApp status every 1s while QR/connecting or on WhatsApp tab
   useEffect(() => {
-    if (!user || !isAdminVerified) return;
+    if (!user || !isAdminVerified || waServerOffline) return;
     const shouldPoll =
       activeTab === 'whatsapp' ||
       waState.status === 'connecting' ||
@@ -602,7 +638,7 @@ export function ManagerPanel({
       void fetchWaStatus();
     }, 1000);
     return () => clearInterval(timer);
-  }, [user, isAdminVerified, activeTab, waState.status, fetchWaStatus]);
+  }, [user, isAdminVerified, waServerOffline, activeTab, waState.status, fetchWaStatus]);
 
   function formatEmailAuthError(err: unknown): string {
     const raw = err instanceof Error ? err.message : String(err);
@@ -739,7 +775,8 @@ export function ManagerPanel({
         },
         body: JSON.stringify({ fresh }),
       });
-      const data = (await resp.json()) as WhatsAppState & { error?: string };
+      const data = await parseApiJson<WhatsAppState>(resp);
+      setWaServerOffline(false);
       if (resp.ok) {
         setWaState(data);
       } else {
@@ -750,12 +787,16 @@ export function ManagerPanel({
           lastError: data.error || 'Não foi possível iniciar o QR Code.',
         }));
       }
-    } catch {
+    } catch (err) {
+      setWaServerOffline(true);
       setWaState((prev) => ({
         ...prev,
         status: 'error',
         qrDataUrl: null,
-        lastError: 'Erro de rede ao conectar com o servidor WhatsApp.',
+        lastError: formatWaFetchError(
+          err,
+          'Erro de rede ao conectar com o servidor WhatsApp.'
+        ),
       }));
     } finally {
       setWaLoading(false);
@@ -776,7 +817,8 @@ export function ManagerPanel({
         },
         body: JSON.stringify({ phone: pairingPhone }),
       });
-      const data = (await resp.json()) as WhatsAppState & { error?: string };
+      const data = await parseApiJson<WhatsAppState>(resp);
+      setWaServerOffline(false);
       if (resp.ok) {
         setWaState(data);
       } else {
@@ -786,11 +828,15 @@ export function ManagerPanel({
           lastError: data.error || 'Falha ao gerar código de pareamento.',
         }));
       }
-    } catch {
+    } catch (err) {
+      setWaServerOffline(true);
       setWaState((prev) => ({
         ...prev,
         status: 'error',
-        lastError: 'Erro ao solicitar código de pareamento.',
+        lastError: formatWaFetchError(
+          err,
+          'Erro ao solicitar código de pareamento.'
+        ),
       }));
     } finally {
       setWaLoading(false);
@@ -806,10 +852,18 @@ export function ManagerPanel({
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = (await resp.json()) as WhatsAppState & { error?: string };
+      const data = await parseApiJson<WhatsAppState>(resp);
+      setWaServerOffline(false);
       if (resp.ok) {
         setWaState(data);
       }
+    } catch (err) {
+      setWaServerOffline(true);
+      setWaState((prev) => ({
+        ...prev,
+        status: 'error',
+        lastError: formatWaFetchError(err, 'Erro ao desconectar WhatsApp.'),
+      }));
     } finally {
       setWaLoading(false);
     }
@@ -829,14 +883,18 @@ export function ManagerPanel({
         },
         body: JSON.stringify({ phone: testPhone }),
       });
-      const data = (await resp.json()) as { ok?: boolean; error?: string };
+      const data = await parseApiJson<{ ok?: boolean }>(resp);
+      setWaServerOffline(false);
       if (resp.ok && data.ok) {
         setTestStatusMsg('Mensagem de teste enviada com sucesso!');
       } else {
         setTestStatusMsg(data.error || 'Não foi possível enviar.');
       }
-    } catch {
-      setTestStatusMsg('Erro de comunicação com o servidor WhatsApp.');
+    } catch (err) {
+      setWaServerOffline(true);
+      setTestStatusMsg(
+        formatWaFetchError(err, 'Erro de comunicação com o servidor WhatsApp.')
+      );
     }
   }
 
@@ -926,11 +984,10 @@ export function ManagerPanel({
           body: JSON.stringify(payload),
         });
 
-        const result = (await resp.json()) as {
+        const result = await parseApiJson<{
           ok?: boolean;
-          error?: string;
           fallbackMessage?: string;
-        };
+        }>(resp);
 
         if (resp.ok && result.ok) {
           if (isAcceptance && !order.whatsappSent) {
@@ -3558,6 +3615,20 @@ export function ManagerPanel({
                   Conecte o WhatsApp da sorveteria escaneando o QR Code. Ao aceitar qualquer pedido, o comprovante e o tempo estimado vão direto para o cliente.
                 </p>
               </div>
+
+              {waServerOffline && (
+                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-900 space-y-1.5">
+                  <p className="font-bold text-sm">
+                    Servidor Node.js do WhatsApp não encontrado nesta hospedagem
+                  </p>
+                  <p>
+                    O QR Code automático precisa do servidor Node.js rodando (<strong>npm run build</strong> + <strong>npm start</strong>). Se o site foi publicado na Hostinger como <strong>Site Estático / Vite</strong>, essa aba não consegue conectar ao <code>/api/whatsapp</code>.
+                  </p>
+                  <p className="text-amber-800">
+                    Enquanto isso, os pedidos chegam normalmente no painel e o envio manual pelo botão <strong>WhatsApp (wa.me)</strong> continua funcionando em todos os pedidos.
+                  </p>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="bg-white border border-neutral-200 rounded-2xl p-6 flex flex-col items-center text-center space-y-4">
