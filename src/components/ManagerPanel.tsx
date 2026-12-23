@@ -236,7 +236,7 @@ export function ManagerPanel({
   const [authError, setAuthError] = useState('');
   const [authSuccess, setAuthSuccess] = useState('');
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'reset'>('login');
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginEmail, setLoginEmail] = useState<string>(PRIMARY_ADMIN_EMAIL);
   const [loginPassword, setLoginPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -646,7 +646,17 @@ export function ManagerPanel({
     setAuthSubmitting(true);
     try {
       if (authMode === 'login') {
-        await signInWithEmailAndPassword(auth, cleanEmail, loginPassword);
+        const cred = await signInWithEmailAndPassword(
+          auth,
+          cleanEmail,
+          loginPassword
+        );
+        if (!cred.user.emailVerified) {
+          await sendEmailVerification(cred.user).catch(() => undefined);
+          setAuthSuccess(
+            `Enviamos um link de confirmação para ${cleanEmail}. Clique no link do e-mail para liberar o painel.`
+          );
+        }
       } else if (authMode === 'register') {
         const cred = await createUserWithEmailAndPassword(
           auth,
