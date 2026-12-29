@@ -139,7 +139,16 @@ export default function App() {
       deliveryZones?: DeliveryZone[];
       settings?: StoreSettings;
     }) => {
-      if (Array.isArray(data.products)) setCatalogProducts(data.products);
+      if (Array.isArray(data.products)) {
+        setCatalogProducts(data.products);
+        const availableIds = new Set(
+          data.products.filter((p) => p.inStock !== false).map((p) => p.id)
+        );
+        setCart((prev) => prev.filter((item) => availableIds.has(item.product.id)));
+        setInspectedProduct((prev) =>
+          prev && !availableIds.has(prev.id) ? null : prev
+        );
+      }
       if (Array.isArray(data.productGroups)) {
         setCatalogGroups(
           [...data.productGroups].sort(
@@ -175,7 +184,10 @@ export default function App() {
     void fetchCatalog();
   }, [fetchCatalog, viewMode]);
 
-  const products = catalogProducts;
+  const products = useMemo(
+    () => catalogProducts.filter((p) => p.inStock !== false),
+    [catalogProducts]
+  );
   const productGroups = catalogGroups;
   const zones = catalogZones;
 
@@ -214,7 +226,7 @@ export default function App() {
       { key: 'promo', label: 'Promoções', count: categoryCounts.promo || 0 },
     ];
     const dynamic = productGroups
-      .filter((g) => g.active !== false)
+      .filter((g) => g.active !== false && (categoryCounts[g.slug] || 0) > 0)
       .map((g) => ({
         key: g.slug,
         label: g.name,
@@ -374,7 +386,7 @@ export default function App() {
             <ManagerPanel
               user={user}
               authReady={authReady}
-              products={products}
+              products={catalogProducts}
               hasFirestoreProducts={true}
               productGroups={productGroups}
               hasFirestoreGroups={true}

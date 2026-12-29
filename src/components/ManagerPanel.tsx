@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BellRing,
   Check,
   CheckCircle2,
@@ -49,12 +50,10 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  Timestamp,
   updateDoc,
-  where,
-  writeBatch,
 } from 'firebase/firestore';
 import { DeliveryRadiusMap } from './DeliveryRadiusMap';
+import { ManagementTab } from './manager/ManagementTab';
 import { WhatsAppTab } from './manager/WhatsAppTab';
 import {
   BRAND_ASSETS,
@@ -124,7 +123,13 @@ interface ManagerPanelProps {
   onExitManager: () => void;
 }
 
-type ManagerTab = 'orders' | 'products' | 'zones' | 'hours' | 'whatsapp';
+type ManagerTab =
+  | 'orders'
+  | 'management'
+  | 'products'
+  | 'zones'
+  | 'hours'
+  | 'whatsapp';
 
 const ETA_OPTIONS = ['15–25 min', '20–30 min', '25–35 min', '35–45 min', '45–60 min'];
 const ORDER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -159,7 +164,7 @@ function formatOrderAgeAndExpiry(createdAtMs: number, nowMs: number): {
   const remainingTotalMin = Math.ceil(remainingMs / 60000);
   const remH = Math.floor(remainingTotalMin / 60);
   const remM = remainingTotalMin % 60;
-  const remainingLabel = `Apaga em ${remH}h ${String(remM).padStart(2, '0')}m`;
+  const remainingLabel = `No ao vivo por ${remH}h ${String(remM).padStart(2, '0')}m`;
 
   return { ageLabel, remainingLabel };
 }
@@ -255,13 +260,17 @@ export function ManagerPanel({
 
   const [activeTab, setActiveTab] = useState<ManagerTab>('orders');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [historyOrders, setHistoryOrders] = useState<OrderRecord[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyLastSyncedAt, setHistoryLastSyncedAt] = useState<number | null>(null);
+  const historyLoadedOnceRef = useRef(false);
   const [ordersFilter, setOrdersFilter] = useState<'all' | OrderStatus>('all');
   const [etaSelection, setEtaSelection] = useState<Record<string, string>>({});
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const initialOrdersLoadedRef = useRef(false);
   const seenOrderIdsRef = useRef<Set<string>>(new Set());
-  const purgingExpiredRef = useRef(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     return window.localStorage.getItem('eskimofood_manager_sound') !== 'off';
@@ -475,35 +484,32 @@ export function ManagerPanel({
     };
   }, [authReady, user, verificationTick]);
 
-  const purgeExpiredOrders = useCallback(async () => {
-    if (!authReady || !user || !isAdminVerified || purgingExpiredRef.current) return;
-    purgingExpiredRef.current = true;
+  const fetchHistoryOrders = useCallback(async () => {
+    if (!authReady || !user || !isAdminVerified) return;
+    setLoadingHistory(true);
+    setHistoryError(null);
     try {
-      const cutoff = Timestamp.fromMillis(Date.now() - ORDER_TTL_MS);
-      for (let round = 0; round < 5; round++) {
-        const expiredSnap = await getDocs(
-          query(
-            collection(db, 'orders'),
-            where('createdAt', '<=', cutoff),
-            limit(200)
-          )
-        );
-        if (expiredSnap.empty) break;
-        const batch = writeBatch(db);
-        expiredSnap.docs.forEach((docSnap) => {
-          batch.delete(docSnap.ref);
-        });
-        await batch.commit();
-        if (expiredSnap.size < 200) break;
-      }
-    } catch {
-      // Non-fatal background cleanup error
+      const snap = await getDocs(
+        query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(500))
+      );
+      const list: OrderRecord[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<OrderRecord, 'id'>),
+      }));
+      setHistoryOrders(list);
+      setHistoryLastSyncedAt(Date.now());
+      historyLoadedOnceRef.current = true;
+    } catch (error) {
+      setHistoryError(
+        'Não foi possível carregar o histórico completo agora. Mostrando os pedidos mais recentes.'
+      );
+      handleFirestoreError(error, OperationType.LIST, 'orders');
     } finally {
-      purgingExpiredRef.current = false;
+      setLoadingHistory(false);
     }
   }, [authReady, user, isAdminVerified]);
 
-  // Keep current time updated every 30s so 24h expirations hide promptly on screen
+  // Keep current time updated every 30s so live 24h queue transitions smoothly into history
   useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
@@ -511,15 +517,18 @@ export function ManagerPanel({
     return () => clearInterval(timer);
   }, []);
 
-  // Run automatic 24h Firebase cleanup on manager login and every 5 minutes
+  // Load full order history on-demand when entering the Gestão & Clientes tab
   useEffect(() => {
-    if (!authReady || !user || !isAdminVerified) return;
-    void purgeExpiredOrders();
-    const timer = setInterval(() => {
-      void purgeExpiredOrders();
-    }, 5 * 60 * 1000);
-    return () => clearInterval(timer);
-  }, [authReady, user, isAdminVerified, purgeExpiredOrders]);
+    if (
+      activeTab === 'management' &&
+      authReady &&
+      user &&
+      isAdminVerified &&
+      !historyLoadedOnceRef.current
+    ) {
+      void fetchHistoryOrders();
+    }
+  }, [activeTab, authReady, user, isAdminVerified, fetchHistoryOrders]);
 
   // Live orders listener (manager only) — instant WebChannel push
   useEffect(() => {
@@ -566,15 +575,6 @@ export function ManagerPanel({
           }
         }
 
-        const hasExpiredInSnap = list.some(
-          (o) => currentNow - getOrderCreatedAtMs(o, currentNow) >= ORDER_TTL_MS
-        );
-        if (hasExpiredInSnap) {
-          setTimeout(() => {
-            void purgeExpiredOrders();
-          }, 0);
-        }
-
         setOrders(list);
       },
       (error) => {
@@ -583,7 +583,7 @@ export function ManagerPanel({
     );
 
     return unsubscribe;
-  }, [authReady, user, isAdminVerified, purgeExpiredOrders]);
+  }, [authReady, user, isAdminVerified]);
 
   const fetchWaConfig = useCallback(async () => {
     if (!user || !isAdminVerified) return;
@@ -1803,6 +1803,7 @@ export function ManagerPanel({
     setBusyOrderId(order.id);
     try {
       await deleteDoc(doc(db, 'orders', order.id));
+      setHistoryOrders((prev) => prev.filter((item) => item.id !== order.id));
       setOrderNotice({
         type: 'success',
         text: `Pedido #${order.orderNumber} apagado do Firebase.`,
@@ -1813,6 +1814,13 @@ export function ManagerPanel({
       setBusyOrderId(null);
     }
   }
+
+  const allMergedOrders = useMemo(() => {
+    const map = new Map<string, OrderRecord>();
+    historyOrders.forEach((o) => map.set(o.id, o));
+    orders.forEach((o) => map.set(o.id, o));
+    return Array.from(map.values());
+  }, [historyOrders, orders]);
 
   const active24hOrders = useMemo(
     () =>
@@ -2278,6 +2286,7 @@ export function ManagerPanel({
                       : 'Pedidos ao Vivo',
                   icon: Package,
                 },
+                { id: 'management' as ManagerTab, label: 'Gestão & Clientes', icon: BarChart3 },
                 { id: 'products' as ManagerTab, label: 'Produtos & Preços', icon: Edit3 },
                 { id: 'zones' as ManagerTab, label: 'Mapa, Raios & Gasolina', icon: Truck },
                 {
@@ -2357,10 +2366,10 @@ export function ManagerPanel({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h1 className="font-display text-2xl font-bold text-neutral-900">
-                    Pedidos Recebidos (Últimas 24 horas)
+                    Pedidos ao Vivo (Últimas 24 horas)
                   </h1>
                   <p className="text-sm text-neutral-500">
-                    Chegada instantânea em tempo real. Todos os pedidos — aceitos ou não — ficam disponíveis por 24h e são apagados automaticamente do Firebase.
+                    Chegada instantânea em tempo real. Após 24h eles saem desta fila e ficam salvos no histórico de <strong className="text-neutral-700">Gestão &amp; Clientes</strong>.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2438,7 +2447,7 @@ export function ManagerPanel({
                     Nenhum pedido nas últimas 24 horas neste filtro
                   </p>
                   <p className="text-sm text-neutral-500 mt-1">
-                    Novos pedidos enviados pelos clientes aparecem aqui na hora e são removidos automaticamente após 24h.
+                    Novos pedidos aparecem aqui na hora. Pedidos anteriores seguem salvos na aba Gestão &amp; Clientes.
                   </p>
                 </div>
               ) : (
@@ -2692,6 +2701,22 @@ export function ManagerPanel({
                 </div>
               )}
             </section>
+          )}
+
+          {/* TAB 1B: GESTÃO, VENDAS, CLIENTES & KM */}
+          {activeTab === 'management' && (
+            <ManagementTab
+              orders={allMergedOrders}
+              settings={settings}
+              zones={zones}
+              loadingHistory={loadingHistory}
+              historyError={historyError}
+              lastSyncedAt={historyLastSyncedAt}
+              busyOrderId={busyOrderId}
+              onRefreshHistory={() => void fetchHistoryOrders()}
+              onOpenZonesTab={() => setActiveTab('zones')}
+              onDeleteOrder={(order) => void handleDeleteOrderNow(order)}
+            />
           )}
 
           {/* TAB 2: PRODUCTS & GROUPS */}
