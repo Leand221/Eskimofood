@@ -334,6 +334,13 @@ app.put('/api/admin/settings', requireManager, (req, res) => {
         .slice(0, 25)
     : cur.freeDeliveryNeighborhoods || [];
 
+  const departureNb = Array.isArray(body.departureOnlyNeighborhoods)
+    ? body.departureOnlyNeighborhoods
+        .map((n) => String(n || '').trim().slice(0, 80))
+        .filter((n) => n.length >= 2)
+        .slice(0, 100)
+    : cur.departureOnlyNeighborhoods || [];
+
   const blockedNb = Array.isArray(body.blockedNeighborhoods)
     ? body.blockedNeighborhoods
         .map((n) => String(n || '').trim().slice(0, 80))
@@ -368,6 +375,10 @@ app.put('/api/admin/settings', requireManager, (req, res) => {
       Math.min(1000, Math.floor(Number(body.freeDeliveryMinQty ?? cur.freeDeliveryMinQty) || 0))
     ),
     freeDeliveryNeighborhoods: freeNb,
+    departureOnlyFee: Number(
+      Math.max(0, Math.min(500, Number(body.departureOnlyFee ?? cur.departureOnlyFee ?? 0) || 0)).toFixed(2)
+    ),
+    departureOnlyNeighborhoods: departureNb,
     blockedNeighborhoods: blockedNb,
     blockedCities: blockedCt,
     defaultDeliveryFee: Math.max(

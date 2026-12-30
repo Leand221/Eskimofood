@@ -93,6 +93,8 @@ export interface StoreSettings {
   freeDeliveryThreshold: number;
   freeDeliveryMinQty?: number;
   freeDeliveryNeighborhoods?: string[];
+  departureOnlyFee?: number;
+  departureOnlyNeighborhoods?: string[];
   blockedNeighborhoods?: string[];
   blockedCities?: string[];
   defaultDeliveryFee: number;
@@ -130,6 +132,7 @@ export interface DeliveryRecognitionResult {
     | 'blocked'
     | 'radius'
     | 'out_of_radius'
+    | 'departure'
     | 'neighborhood'
     | 'cep'
     | 'quantity'

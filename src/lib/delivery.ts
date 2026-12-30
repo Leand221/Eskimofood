@@ -475,6 +475,28 @@ export function recognizeDeliveryFee(params: {
         })
       : undefined;
 
+  const departureOnlyFee = Math.max(
+    0,
+    Number(params.settings.departureOnlyFee ?? 0) || 0
+  );
+  const departureOnlyNeighborhoods = Array.isArray(
+    params.settings.departureOnlyNeighborhoods
+  )
+    ? params.settings.departureOnlyNeighborhoods
+    : [];
+  const matchedDepartureNeighborhood =
+    combinedAddress.length >= 2
+      ? departureOnlyNeighborhoods.find((nb) => {
+          const cleanNb = normalizeText(nb);
+          if (cleanNb.length < 2) return false;
+          if (normNeighborhood === cleanNb) return true;
+          return (
+            cleanNb.length >= 3 &&
+            (normNeighborhood.includes(cleanNb) || combinedAddress.includes(cleanNb))
+          );
+        })
+      : undefined;
+
   const qualifiesByQty =
     freeSummary.minQty > 0 && itemCount >= freeSummary.minQty;
   const qualifiesByThreshold =
@@ -553,6 +575,18 @@ export function recognizeDeliveryFee(params: {
         isFreeDelivery: true,
         matchedBy: 'threshold',
         freeReason: 'threshold',
+        distanceKm,
+        matchedRadiusKm: matchedRadius?.maxKm ?? null,
+      };
+    }
+
+    if (matchedDepartureNeighborhood) {
+      return {
+        fee: departureOnlyFee,
+        zoneName: `Só saída: ${matchedDepartureNeighborhood.trim()} · ${distanceLabel}`,
+        estimatedMinutes,
+        isFreeDelivery: departureOnlyFee === 0,
+        matchedBy: 'departure',
         distanceKm,
         matchedRadiusKm: matchedRadius?.maxKm ?? null,
       };
@@ -649,6 +683,18 @@ export function recognizeDeliveryFee(params: {
       isFreeDelivery: true,
       matchedBy: 'threshold',
       freeReason: 'threshold',
+      distanceKm: null,
+      matchedRadiusKm: null,
+    };
+  }
+
+  if (matchedDepartureNeighborhood) {
+    return {
+      fee: departureOnlyFee,
+      zoneName: `Só saída: ${matchedDepartureNeighborhood.trim()}`,
+      estimatedMinutes,
+      isFreeDelivery: departureOnlyFee === 0,
+      matchedBy: 'departure',
       distanceKm: null,
       matchedRadiusKm: null,
     };

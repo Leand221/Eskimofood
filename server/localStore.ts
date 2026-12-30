@@ -66,6 +66,9 @@ function createDefaultStoreData(): LocalStoreData {
       freeDeliveryNeighborhoods: [
         ...(DEFAULT_STORE_SETTINGS.freeDeliveryNeighborhoods || []),
       ],
+      departureOnlyNeighborhoods: [
+        ...(DEFAULT_STORE_SETTINGS.departureOnlyNeighborhoods || []),
+      ],
       blockedNeighborhoods: [
         ...(DEFAULT_STORE_SETTINGS.blockedNeighborhoods || []),
       ],

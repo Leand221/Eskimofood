@@ -407,6 +407,15 @@ export function ManagerPanel({
       ? settings.freeDeliveryNeighborhoods.join(', ')
       : ''
   );
+  const [departureOnlyFeeInput, setDepartureOnlyFeeInput] = useState(
+    String(settings.departureOnlyFee ?? 3)
+  );
+  const [departureOnlyNeighborhoodsInput, setDepartureOnlyNeighborhoodsInput] =
+    useState(
+      Array.isArray(settings.departureOnlyNeighborhoods)
+        ? settings.departureOnlyNeighborhoods.join(', ')
+        : ''
+    );
   const [blockedNeighborhoodsInput, setBlockedNeighborhoodsInput] = useState(
     Array.isArray(settings.blockedNeighborhoods)
       ? settings.blockedNeighborhoods.join(', ')
@@ -448,6 +457,12 @@ export function ManagerPanel({
     setFreeNeighborhoodsInput(
       Array.isArray(settings.freeDeliveryNeighborhoods)
         ? settings.freeDeliveryNeighborhoods.join(', ')
+        : ''
+    );
+    setDepartureOnlyFeeInput(String(settings.departureOnlyFee ?? 3));
+    setDepartureOnlyNeighborhoodsInput(
+      Array.isArray(settings.departureOnlyNeighborhoods)
+        ? settings.departureOnlyNeighborhoods.join(', ')
         : ''
     );
     setBlockedNeighborhoodsInput(
@@ -1741,6 +1756,16 @@ export function ManagerPanel({
       .filter((s) => s.length >= 2)
       .slice(0, 25);
 
+    const departureNbList = departureOnlyNeighborhoodsInput
+      .split(/[,;\n]/)
+      .map((s) => s.trim().slice(0, 80))
+      .filter((s) => s.length >= 2)
+      .slice(0, 100);
+    const departureFeeNum = Math.max(
+      0,
+      Math.min(500, Number(departureOnlyFeeInput.replace(',', '.')) || 0)
+    );
+
     const blockedNbList = blockedNeighborhoodsInput
       .split(/[,;\n]/)
       .map((s) => s.trim().slice(0, 80))
@@ -1767,6 +1792,8 @@ export function ManagerPanel({
       ),
       freeDeliveryMinQty: minQtyNum,
       freeDeliveryNeighborhoods: freeNbList,
+      departureOnlyFee: Number(departureFeeNum.toFixed(2)),
+      departureOnlyNeighborhoods: departureNbList,
       blockedNeighborhoods: blockedNbList,
       blockedCities: blockedCitiesList,
       defaultDeliveryFee: Math.max(0, Number(defaultFeeInput.replace(',', '.')) || 0),
@@ -3448,6 +3475,51 @@ export function ManagerPanel({
                               placeholder="Ex: Centro, Vila Nova, Jardim América"
                               className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg"
                             />
+                          </div>
+                          <div className="col-span-2 pt-2 border-t border-neutral-100 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-bold text-amber-800">
+                                Cobrar só a saída para bairros (ignora o valor do raio/km)
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDepartureOnlyFeeInput(freightCalcPrefs.fixedFee)
+                                }
+                                className="text-[11px] font-semibold text-amber-800 hover:underline cursor-pointer"
+                              >
+                                Usar taxa fixa da calculadora ({freightCalcPrefs.fixedFee})
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                              <div>
+                                <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                  Valor da saída (R$)
+                                </label>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={departureOnlyFeeInput}
+                                  onChange={(e) => setDepartureOnlyFeeInput(e.target.value)}
+                                  placeholder="3,00"
+                                  className="w-full px-3 py-2 text-sm font-bold text-amber-900 border border-amber-300 bg-amber-50/40 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                  Bairros que pagam só a saída (vírgula)
+                                </label>
+                                <input
+                                  type="text"
+                                  value={departureOnlyNeighborhoodsInput}
+                                  onChange={(e) =>
+                                    setDepartureOnlyNeighborhoodsInput(e.target.value)
+                                  }
+                                  placeholder="Ex: Centro, Vila Nova, São Pedro"
+                                  className="w-full px-3 py-2 text-sm border border-amber-300 bg-amber-50/40 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+                                />
+                              </div>
+                            </div>
                           </div>
                           <div className="col-span-2 pt-2 border-t border-neutral-100 space-y-3">
                             <p className="text-xs font-bold text-red-700">

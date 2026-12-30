@@ -109,6 +109,8 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   freeDeliveryThreshold: 85,
   freeDeliveryMinQty: 6,
   freeDeliveryNeighborhoods: ['Centro'],
+  departureOnlyFee: 3,
+  departureOnlyNeighborhoods: [],
   blockedNeighborhoods: [],
   blockedCities: [],
   defaultDeliveryFee: 10,
