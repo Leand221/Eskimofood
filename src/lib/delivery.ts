@@ -312,6 +312,7 @@ export function getFreeDeliverySummary(
 
 export function recognizeDeliveryFee(params: {
   neighborhood: string;
+  city?: string;
   street: string;
   cep: string;
   subtotal: number;
@@ -328,8 +329,76 @@ export function recognizeDeliveryFee(params: {
     .sort((a, b) => (a.maxKm || 0) - (b.maxKm || 0));
 
   const normNeighborhood = normalizeText(params.neighborhood);
+  const normCity = normalizeText(params.city || '');
   const normStreet = normalizeText(params.street);
   const combinedAddress = `${normNeighborhood} ${normStreet}`.trim();
+
+  // Check excluded/blocked cities first
+  const blockedCities = Array.isArray(params.settings.blockedCities)
+    ? params.settings.blockedCities
+    : [];
+  const matchedBlockedCity = blockedCities.find((ct) => {
+    const cleanCt = normalizeText(ct);
+    if (cleanCt.length < 2) return false;
+    if (normCity) {
+      return normCity === cleanCt || normCity.includes(cleanCt);
+    }
+    if (cleanCt.length >= 4 && combinedAddress) {
+      const escaped = cleanCt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}\\b`, 'i').test(combinedAddress);
+    }
+    return false;
+  });
+
+  if (matchedBlockedCity) {
+    const cleanLabel = matchedBlockedCity.trim();
+    return {
+      fee: 0,
+      zoneName: `Não entregamos na cidade: ${cleanLabel}`,
+      estimatedMinutes: 'Indisponível',
+      isFreeDelivery: false,
+      matchedBy: 'blocked',
+      isBlocked: true,
+      blockedReason: 'city',
+      blockedName: cleanLabel,
+      distanceKm: null,
+      matchedRadiusKm: null,
+    };
+  }
+
+  // Check excluded/blocked neighborhoods
+  const blockedNeighborhoods = Array.isArray(params.settings.blockedNeighborhoods)
+    ? params.settings.blockedNeighborhoods
+    : [];
+  const matchedBlockedNeighborhood =
+    combinedAddress.length >= 2
+      ? blockedNeighborhoods.find((nb) => {
+          const cleanNb = normalizeText(nb);
+          if (cleanNb.length < 2) return false;
+          if (normNeighborhood === cleanNb) return true;
+          return (
+            cleanNb.length >= 3 &&
+            (normNeighborhood.includes(cleanNb) || combinedAddress.includes(cleanNb))
+          );
+        })
+      : undefined;
+
+  if (matchedBlockedNeighborhood) {
+    const cleanLabel = matchedBlockedNeighborhood.trim();
+    return {
+      fee: 0,
+      zoneName: `Não entregamos no bairro: ${cleanLabel}`,
+      estimatedMinutes: 'Indisponível',
+      isFreeDelivery: false,
+      matchedBy: 'blocked',
+      isBlocked: true,
+      blockedReason: 'neighborhood',
+      blockedName: cleanLabel,
+      distanceKm: null,
+      matchedRadiusKm: null,
+    };
+  }
+
   const itemCount = Math.max(0, Math.floor(Number(params.itemCount ?? 0) || 0));
   const freeSummary = getFreeDeliverySummary(params.settings, params.zones);
 
@@ -561,6 +630,7 @@ export interface ReverseGeocodedAddress {
   street?: string;
   number?: string;
   neighborhood?: string;
+  city?: string;
   displayName?: string;
 }
 
@@ -583,6 +653,10 @@ export async function reverseGeocodeCoords(
         neighbourhood?: string;
         quarter?: string;
         city_district?: string;
+        city?: string;
+        town?: string;
+        village?: string;
+        municipality?: string;
       };
     };
     const addr = data.address;
@@ -593,6 +667,7 @@ export async function reverseGeocodeCoords(
       number: addr.house_number,
       neighborhood:
         addr.suburb || addr.neighbourhood || addr.quarter || addr.city_district,
+      city: addr.city || addr.town || addr.village || addr.municipality,
       displayName: data.display_name,
     };
   } catch {

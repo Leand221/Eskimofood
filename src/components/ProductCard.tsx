@@ -49,8 +49,8 @@ export function ProductCard({
   return (
     <article
       onClick={handleQuickAdd}
-      className={`group relative flex flex-col bg-white rounded-2xl overflow-hidden transition-all duration-150 ${
-        compactWidth ? 'w-[228px] sm:w-auto shrink-0 snap-start' : ''
+      className={`group relative flex flex-col bg-white rounded-xl overflow-hidden transition-all duration-150 ${
+        compactWidth ? 'w-[144px] sm:w-auto shrink-0 snap-start' : ''
       } ${
         quantityInCart > 0
           ? 'border border-red-400 shadow-sm'
@@ -63,26 +63,26 @@ export function ProductCard({
             : 'opacity-65 cursor-not-allowed'
       }`}
     >
-      <div className="relative aspect-[4/3] w-full bg-neutral-50 overflow-hidden">
+      <div className="relative aspect-[16/10] w-full bg-neutral-50 overflow-hidden">
         {!imageFailed && product.imageUrl ? (
           <img
             src={product.imageUrl}
             alt={product.name}
             referrerPolicy="no-referrer"
             onError={() => setImageFailed(true)}
-            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
           />
         ) : (
-          <div className="h-full w-full flex flex-col items-center justify-center bg-gradient-to-br from-red-50 to-yellow-50 text-red-600 p-3 text-center">
-            <IceCreamCone className="w-8 h-8 mb-1.5 opacity-80" />
-            <span className="text-[11px] font-medium text-neutral-700 line-clamp-2">
+          <div className="h-full w-full flex flex-col items-center justify-center bg-gradient-to-br from-red-50 to-yellow-50 text-red-600 p-1.5 text-center">
+            <IceCreamCone className="w-5 h-5 mb-0.5 opacity-80" />
+            <span className="text-[10px] font-medium text-neutral-700 line-clamp-2 leading-tight">
               {product.name}
             </span>
           </div>
         )}
 
         {hasDiscount && (
-          <span className="absolute top-2.5 left-2.5 bg-yellow-400 text-red-950 font-display font-extrabold text-[11px] px-2 py-0.5 rounded-md shadow-sm tabular-nums">
+          <span className="absolute top-1 left-1 bg-yellow-400 text-red-950 font-display font-extrabold text-[9px] px-1.5 py-0.5 rounded shadow-sm tabular-nums leading-none">
             -{product.discountPercent}%
           </span>
         )}
@@ -95,61 +95,57 @@ export function ProductCard({
               e.stopPropagation();
               onInspect(product);
             }}
-            className="absolute top-2 right-2 w-8 h-8 rounded-full bg-white/90 hover:bg-white text-neutral-700 hover:text-red-600 border border-neutral-200/80 shadow-sm flex items-center justify-center transition-colors cursor-pointer"
+            className="absolute top-1 right-1 w-6 h-6 rounded-full bg-white/95 hover:bg-white text-neutral-600 hover:text-red-600 border border-neutral-200/80 shadow-sm flex items-center justify-center transition-colors cursor-pointer"
           >
-            <Eye className="w-3.5 h-3.5" />
+            <Eye className="w-3 h-3" />
           </button>
         )}
 
         {!product.inStock && (
-          <div className="absolute inset-0 bg-white/80 flex items-center justify-center p-2">
-            <span className="text-xs font-semibold text-neutral-800 bg-white border border-neutral-300 px-2.5 py-1 rounded-lg">
+          <div className="absolute inset-0 bg-white/80 flex items-center justify-center p-1.5">
+            <span className="text-[10px] font-semibold text-neutral-800 bg-white border border-neutral-300 px-2 py-0.5 rounded">
               Esgotado
             </span>
           </div>
         )}
       </div>
 
-      <div className="flex flex-1 flex-col p-3.5 sm:p-4">
-        <div className="flex items-center gap-1.5 text-[11px] text-neutral-500 mb-1 truncate">
+      <div className="flex flex-1 flex-col p-2 sm:p-2.5">
+        <div className="flex items-center gap-1 text-[9px] sm:text-[10px] text-neutral-500 mb-0.5 truncate leading-none">
           <span className="uppercase tracking-wide font-semibold truncate">
             {categoryText}
           </span>
           {product.isFeatured && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="font-semibold text-red-600 shrink-0">Mais pedido</span>
+              <span className="font-semibold text-red-600 shrink-0">Top</span>
             </>
           )}
         </div>
 
-        <h3 className="font-display text-sm sm:text-base font-bold text-neutral-900 leading-snug line-clamp-2 mb-1">
+        <h3 className="font-display text-[11px] sm:text-xs font-bold text-neutral-900 leading-tight line-clamp-2 mb-1">
           {product.name}
         </h3>
 
-        <p className="hidden sm:line-clamp-2 text-xs text-neutral-600 leading-relaxed mb-3 flex-1">
-          {product.description}
-        </p>
-
-        <div className="mt-auto pt-2.5 border-t border-neutral-100 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-          <div className="flex items-baseline sm:flex-col gap-1.5 sm:gap-0">
+        <div className="mt-auto pt-1.5 border-t border-neutral-100 flex flex-col gap-1.5">
+          <div className="flex items-baseline gap-1">
+            <span className="font-display text-xs sm:text-sm font-extrabold text-red-600 tabular-nums leading-none">
+              {formatBRL(product.price)}
+            </span>
             {hasDiscount && (
-              <span className="text-[11px] text-neutral-400 line-through tabular-nums">
+              <span className="text-[9px] text-neutral-400 line-through tabular-nums leading-none">
                 {formatBRL(product.originalPrice)}
               </span>
             )}
-            <span className="font-display text-base sm:text-lg font-extrabold text-red-600 tabular-nums">
-              {formatBRL(product.price)}
-            </span>
           </div>
 
           {product.inStock && (
-            <div onClick={(e) => e.stopPropagation()} className="w-full sm:w-auto shrink-0">
+            <div onClick={(e) => e.stopPropagation()} className="w-full">
               {!storeOpen ? (
                 <button
                   type="button"
                   disabled
-                  className="w-full sm:w-auto min-h-[40px] sm:min-h-[38px] inline-flex items-center justify-center px-3 py-2 bg-neutral-100 text-neutral-500 text-xs font-semibold rounded-xl cursor-not-allowed whitespace-nowrap"
+                  className="w-full h-7 inline-flex items-center justify-center px-2 bg-neutral-100 text-neutral-500 text-[10px] font-semibold rounded-lg cursor-not-allowed whitespace-nowrap"
                 >
                   Loja fechada
                 </button>
@@ -157,14 +153,14 @@ export function ProductCard({
                 <button
                   type="button"
                   onClick={handleQuickAdd}
-                  className="w-full sm:w-auto min-h-[40px] sm:min-h-[38px] inline-flex items-center justify-center gap-1 px-3.5 py-2 bg-red-600 text-white text-xs font-bold rounded-xl hover:bg-red-700 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
+                  className="w-full h-7 inline-flex items-center justify-center gap-1 px-2 bg-red-600 text-white text-[11px] font-bold rounded-lg hover:bg-red-700 active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
                   Adicionar
                 </button>
               ) : (
                 <div
-                  className={`w-full sm:w-auto min-h-[40px] sm:min-h-[38px] flex items-center justify-between sm:justify-center gap-1 bg-yellow-400 text-red-950 rounded-xl p-1 border border-yellow-500/40 ${
+                  className={`w-full h-7 flex items-center justify-between gap-1 bg-yellow-400 text-red-950 rounded-lg p-0.5 border border-yellow-500/40 ${
                     justAdded ? 'animate-subtle-pop' : ''
                   }`}
                 >
@@ -172,13 +168,13 @@ export function ProductCard({
                     type="button"
                     aria-label={`Remover uma unidade de ${product.name}`}
                     onClick={() => onDecrement(product.id)}
-                    className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-yellow-300 transition-colors cursor-pointer"
+                    className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-yellow-300 transition-colors cursor-pointer"
                   >
-                    <Minus className="w-3.5 h-3.5" />
+                    <Minus className="w-3 h-3" />
                   </button>
-                  <span className="min-w-[24px] text-center text-sm font-extrabold tabular-nums inline-flex items-center justify-center gap-0.5">
+                  <span className="min-w-[18px] text-center text-xs font-extrabold tabular-nums inline-flex items-center justify-center">
                     {justAdded ? (
-                      <Check className="w-3.5 h-3.5 text-red-800" />
+                      <Check className="w-3 h-3 text-red-800" />
                     ) : (
                       quantityInCart
                     )}
@@ -187,9 +183,9 @@ export function ProductCard({
                     type="button"
                     aria-label={`Adicionar mais uma unidade de ${product.name}`}
                     onClick={handleQuickAdd}
-                    className="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-yellow-300 transition-colors cursor-pointer"
+                    className="w-6 h-6 flex items-center justify-center rounded-md hover:bg-yellow-300 transition-colors cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
+                    <Plus className="w-3 h-3" />
                   </button>
                 </div>
               )}

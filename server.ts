@@ -334,6 +334,20 @@ app.put('/api/admin/settings', requireManager, (req, res) => {
         .slice(0, 25)
     : cur.freeDeliveryNeighborhoods || [];
 
+  const blockedNb = Array.isArray(body.blockedNeighborhoods)
+    ? body.blockedNeighborhoods
+        .map((n) => String(n || '').trim().slice(0, 80))
+        .filter((n) => n.length >= 2)
+        .slice(0, 100)
+    : cur.blockedNeighborhoods || [];
+
+  const blockedCt = Array.isArray(body.blockedCities)
+    ? body.blockedCities
+        .map((n) => String(n || '').trim().slice(0, 80))
+        .filter((n) => n.length >= 2)
+        .slice(0, 100)
+    : cur.blockedCities || [];
+
   const latVal = body.storeLat;
   const lngVal = body.storeLng;
 
@@ -354,6 +368,8 @@ app.put('/api/admin/settings', requireManager, (req, res) => {
       Math.min(1000, Math.floor(Number(body.freeDeliveryMinQty ?? cur.freeDeliveryMinQty) || 0))
     ),
     freeDeliveryNeighborhoods: freeNb,
+    blockedNeighborhoods: blockedNb,
+    blockedCities: blockedCt,
     defaultDeliveryFee: Math.max(
       0,
       Math.min(500, Number(body.defaultDeliveryFee ?? cur.defaultDeliveryFee) || 0)

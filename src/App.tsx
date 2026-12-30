@@ -786,7 +786,7 @@ export default function App() {
                         </button>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 sm:gap-2.5">
                         {filteredProducts.map((product) => (
                           <ProductCard
                             key={`filtered-${product.id}`}
@@ -829,8 +829,8 @@ export default function App() {
                           </span>
                         </div>
 
-                        <div className="flex overflow-x-auto snap-x snap-mandatory gap-3 pb-2 -mx-3 px-3 scrollbar-hide md:mx-0 md:px-0 md:pb-0 md:grid md:grid-cols-3 md:gap-5">
-                          {promoProducts.slice(0, 6).map((product) => (
+                        <div className="flex overflow-x-auto snap-x snap-mandatory gap-2 pb-2 -mx-3 px-3 scrollbar-hide sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 md:grid-cols-4 sm:gap-2.5">
+                          {promoProducts.slice(0, 8).map((product) => (
                             <ProductCard
                               key={`promo-${product.id}`}
                               product={product}
@@ -863,8 +863,8 @@ export default function App() {
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5">
-                          {featuredProducts.slice(0, 6).map((product) => (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 sm:gap-2.5">
+                          {featuredProducts.slice(0, 8).map((product) => (
                             <ProductCard
                               key={`feat-${product.id}`}
                               product={product}
@@ -901,7 +901,7 @@ export default function App() {
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 sm:gap-2.5">
                         {products.map((product) => (
                           <ProductCard
                             key={product.id}

@@ -396,6 +396,14 @@ export function ManagerPanel({
       ? settings.freeDeliveryNeighborhoods.join(', ')
       : ''
   );
+  const [blockedNeighborhoodsInput, setBlockedNeighborhoodsInput] = useState(
+    Array.isArray(settings.blockedNeighborhoods)
+      ? settings.blockedNeighborhoods.join(', ')
+      : ''
+  );
+  const [blockedCitiesInput, setBlockedCitiesInput] = useState(
+    Array.isArray(settings.blockedCities) ? settings.blockedCities.join(', ') : ''
+  );
   const [defaultFeeInput, setDefaultFeeInput] = useState(
     String(settings.defaultDeliveryFee)
   );
@@ -430,6 +438,14 @@ export function ManagerPanel({
       Array.isArray(settings.freeDeliveryNeighborhoods)
         ? settings.freeDeliveryNeighborhoods.join(', ')
         : ''
+    );
+    setBlockedNeighborhoodsInput(
+      Array.isArray(settings.blockedNeighborhoods)
+        ? settings.blockedNeighborhoods.join(', ')
+        : ''
+    );
+    setBlockedCitiesInput(
+      Array.isArray(settings.blockedCities) ? settings.blockedCities.join(', ') : ''
     );
     setDefaultFeeInput(String(settings.defaultDeliveryFee));
     setDefaultEtaInput(settings.defaultEstimatedMinutes);
@@ -1714,6 +1730,18 @@ export function ManagerPanel({
       .filter((s) => s.length >= 2)
       .slice(0, 25);
 
+    const blockedNbList = blockedNeighborhoodsInput
+      .split(/[,;\n]/)
+      .map((s) => s.trim().slice(0, 80))
+      .filter((s) => s.length >= 2)
+      .slice(0, 100);
+
+    const blockedCitiesList = blockedCitiesInput
+      .split(/[,;\n]/)
+      .map((s) => s.trim().slice(0, 80))
+      .filter((s) => s.length >= 2)
+      .slice(0, 100);
+
     const minQtyNum = Math.max(
       0,
       Math.min(1000, Math.floor(Number(freeMinQtyInput.replace(',', '.')) || 0))
@@ -1728,6 +1756,8 @@ export function ManagerPanel({
       ),
       freeDeliveryMinQty: minQtyNum,
       freeDeliveryNeighborhoods: freeNbList,
+      blockedNeighborhoods: blockedNbList,
+      blockedCities: blockedCitiesList,
       defaultDeliveryFee: Math.max(0, Number(defaultFeeInput.replace(',', '.')) || 0),
       defaultEstimatedMinutes: defaultEtaInput.trim().slice(0, 30) || '30–45 min',
       storeLat: storeLatInput,
@@ -3407,6 +3437,35 @@ export function ManagerPanel({
                               placeholder="Ex: Centro, Vila Nova, Jardim América"
                               className="w-full px-3 py-2 text-sm border border-neutral-300 rounded-lg"
                             />
+                          </div>
+                          <div className="col-span-2 pt-2 border-t border-neutral-100 space-y-3">
+                            <p className="text-xs font-bold text-red-700">
+                              Exclusão de entrega (bloqueio automático no checkout)
+                            </p>
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Bairros que NÃO entregamos (separados por vírgula)
+                              </label>
+                              <input
+                                type="text"
+                                value={blockedNeighborhoodsInput}
+                                onChange={(e) => setBlockedNeighborhoodsInput(e.target.value)}
+                                placeholder="Ex: Efapi, Distrito Industrial, Jardim das Flores"
+                                className="w-full px-3 py-2 text-sm border border-red-200 bg-red-50/40 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/30"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Cidades que NÃO entregamos (separadas por vírgula)
+                              </label>
+                              <input
+                                type="text"
+                                value={blockedCitiesInput}
+                                onChange={(e) => setBlockedCitiesInput(e.target.value)}
+                                placeholder="Ex: Xaxim, Guatambu, Nova Itaberaba"
+                                className="w-full px-3 py-2 text-sm border border-red-200 bg-red-50/40 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500/30"
+                              />
+                            </div>
                           </div>
                           <div>
                             <label className="block text-xs font-medium text-neutral-700 mb-1">

@@ -93,6 +93,8 @@ export interface StoreSettings {
   freeDeliveryThreshold: number;
   freeDeliveryMinQty?: number;
   freeDeliveryNeighborhoods?: string[];
+  blockedNeighborhoods?: string[];
+  blockedCities?: string[];
   defaultDeliveryFee: number;
   defaultEstimatedMinutes: string;
   storeLat?: number | null;
@@ -125,6 +127,7 @@ export interface DeliveryRecognitionResult {
   estimatedMinutes: string;
   isFreeDelivery: boolean;
   matchedBy:
+    | 'blocked'
     | 'radius'
     | 'out_of_radius'
     | 'neighborhood'
@@ -133,6 +136,9 @@ export interface DeliveryRecognitionResult {
     | 'threshold'
     | 'default';
   freeReason?: 'neighborhood' | 'quantity' | 'threshold';
+  isBlocked?: boolean;
+  blockedReason?: 'neighborhood' | 'city';
+  blockedName?: string;
   distanceKm?: number | null;
   matchedRadiusKm?: number | null;
 }

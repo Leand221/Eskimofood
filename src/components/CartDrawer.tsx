@@ -140,6 +140,7 @@ export function CartDrawer({
     () =>
       recognizeDeliveryFee({
         neighborhood: addressNeighborhood,
+        city: cepCity,
         street: addressStreet,
         cep: addressCep,
         subtotal,
@@ -152,6 +153,7 @@ export function CartDrawer({
       }),
     [
       addressNeighborhood,
+      cepCity,
       addressStreet,
       addressCep,
       subtotal,
@@ -308,6 +310,7 @@ export function CartDrawer({
       if (rev.street) setAddressStreet(rev.street);
       if (rev.number) setAddressNumber(rev.number);
       if (rev.neighborhood) setAddressNeighborhood(rev.neighborhood);
+      if (rev.city) setCepCity(rev.city);
     }
   }
 
@@ -341,6 +344,7 @@ export function CartDrawer({
           if (rev.neighborhood && !addressNeighborhood) {
             setAddressNeighborhood(rev.neighborhood);
           }
+          if (rev.city && !cepCity) setCepCity(rev.city);
         }
         setLocating(false);
       },
@@ -411,6 +415,14 @@ export function CartDrawer({
     if (locationCoords && !locationConfirmedInline) {
       setFormError(
         'Marque a caixinha verde confirmando que o endereço e o ponto no mapa estão corretos.'
+      );
+      return false;
+    }
+    if (deliveryInfo.isBlocked) {
+      setFormError(
+        deliveryInfo.blockedReason === 'city'
+          ? `No momento não realizamos entregas na cidade "${deliveryInfo.blockedName}".`
+          : `No momento não realizamos entregas no bairro "${deliveryInfo.blockedName}".`
       );
       return false;
     }
@@ -1146,28 +1158,57 @@ export function CartDrawer({
                     className="w-full min-h-[48px] px-4 py-3 text-base sm:text-sm border border-neutral-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-red-600"
                   />
                 </div>
+                <div>
+                  <label className="block text-sm font-bold text-neutral-900 mb-1.5">
+                    Cidade <span className="text-xs font-normal text-neutral-500">(preenchida pelo CEP)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={cepCity}
+                    onChange={(e) => setCepCity(e.target.value)}
+                    placeholder="Ex: Chapecó"
+                    className="w-full min-h-[44px] px-4 py-2.5 text-base sm:text-sm border border-neutral-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-red-600"
+                  />
+                </div>
               </div>
 
-              {/* Delivery Fee Preview */}
-              <div className="flex items-center justify-between gap-3 p-4 bg-neutral-50 border border-neutral-200 rounded-2xl">
-                <div className="flex items-start gap-2.5 min-w-0">
+              {/* Delivery Fee Preview or Blocked Warning */}
+              {deliveryInfo.isBlocked ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-4 bg-red-50 border-2 border-red-300 rounded-2xl text-red-900"
+                >
                   <MapPin className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-                  <div className="text-xs sm:text-sm min-w-0">
-                    <p className="font-bold text-neutral-900 truncate">
-                      {deliveryInfo.zoneName}
-                    </p>
-                    <p className="text-neutral-600 mt-0.5">
-                      Previsão: {deliveryInfo.estimatedMinutes}
-                      {typeof deliveryInfo.distanceKm === 'number'
-                        ? ` · ${formatKm(deliveryInfo.distanceKm)}`
-                        : ''}
+                  <div className="text-xs sm:text-sm">
+                    <p className="font-extrabold">Área fora da entrega</p>
+                    <p className="mt-0.5">
+                      {deliveryInfo.blockedReason === 'city'
+                        ? `Não realizamos entregas na cidade "${deliveryInfo.blockedName}".`
+                        : `Não realizamos entregas no bairro "${deliveryInfo.blockedName}".`}
                     </p>
                   </div>
                 </div>
-                <span className="font-display font-extrabold text-base text-red-600 tabular-nums shrink-0">
-                  {deliveryInfo.fee === 0 ? 'Grátis' : formatBRL(deliveryInfo.fee)}
-                </span>
-              </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 p-4 bg-neutral-50 border border-neutral-200 rounded-2xl">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <MapPin className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                    <div className="text-xs sm:text-sm min-w-0">
+                      <p className="font-bold text-neutral-900 truncate">
+                        {deliveryInfo.zoneName}
+                      </p>
+                      <p className="text-neutral-600 mt-0.5">
+                        Previsão: {deliveryInfo.estimatedMinutes}
+                        {typeof deliveryInfo.distanceKm === 'number'
+                          ? ` · ${formatKm(deliveryInfo.distanceKm)}`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-display font-extrabold text-base text-red-600 tabular-nums shrink-0">
+                    {deliveryInfo.fee === 0 ? 'Grátis' : formatBRL(deliveryInfo.fee)}
+                  </span>
+                </div>
+              )}
 
               {locationCoords && (
                 <div className="bg-green-50 border-2 border-green-300 rounded-2xl p-4 space-y-3">
@@ -1505,11 +1546,13 @@ export function CartDrawer({
                 <button
                   type="button"
                   onClick={handleNextStep}
-                  disabled={!storeStatus.isOpen}
+                  disabled={!storeStatus.isOpen || (step === 3 && deliveryInfo.isBlocked)}
                   className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 bg-red-600 hover:bg-red-700 active:scale-[0.99] disabled:bg-neutral-300 disabled:text-neutral-600 disabled:cursor-not-allowed text-white font-display font-extrabold text-sm sm:text-base rounded-xl transition-all cursor-pointer"
                 >
                   {!storeStatus.isOpen ? (
                     'Loja fechada no momento'
+                  ) : step === 3 && deliveryInfo.isBlocked ? (
+                    'Área fora da entrega'
                   ) : step === 1 ? (
                     <>
                       Continuar · Seus Dados
@@ -1546,16 +1589,18 @@ export function CartDrawer({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting || !storeStatus.isOpen}
+                  disabled={submitting || !storeStatus.isOpen || deliveryInfo.isBlocked}
                   onClick={handleConfirmAndSubmit}
                   className="flex-1 min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 bg-green-600 hover:bg-green-700 active:scale-[0.99] disabled:opacity-50 text-white font-display font-extrabold text-sm sm:text-base rounded-xl transition-all cursor-pointer"
                 >
                   <MessageCircle className="w-5 h-5" />
                   {!storeStatus.isOpen
                     ? 'Loja fechada no momento'
-                    : submitting
-                      ? 'Registrando pedido...'
-                      : 'Confirmar e Ir ao WhatsApp'}
+                    : deliveryInfo.isBlocked
+                      ? 'Área fora da entrega'
+                      : submitting
+                        ? 'Registrando pedido...'
+                        : 'Confirmar e Ir ao WhatsApp'}
                 </button>
               </div>
             )}

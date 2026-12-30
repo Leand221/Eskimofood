@@ -66,6 +66,10 @@ function createDefaultStoreData(): LocalStoreData {
       freeDeliveryNeighborhoods: [
         ...(DEFAULT_STORE_SETTINGS.freeDeliveryNeighborhoods || []),
       ],
+      blockedNeighborhoods: [
+        ...(DEFAULT_STORE_SETTINGS.blockedNeighborhoods || []),
+      ],
+      blockedCities: [...(DEFAULT_STORE_SETTINGS.blockedCities || [])],
     },
     updatedAt: new Date().toISOString(),
   };
