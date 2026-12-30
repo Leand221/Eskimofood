@@ -56,6 +56,12 @@ import { DeliveryRadiusMap } from './DeliveryRadiusMap';
 import { ManagementTab } from './manager/ManagementTab';
 import { WhatsAppTab } from './manager/WhatsAppTab';
 import {
+  FreightBaseCalculator,
+  loadFreightCalcPrefs,
+  toFreightConfig,
+  type FreightCalcPrefs,
+} from './manager/FreightBaseCalculator';
+import {
   BRAND_ASSETS,
   CATEGORY_LABELS,
   DEFAULT_DELIVERY_ZONES,
@@ -69,6 +75,7 @@ import {
   RADIUS_COLOR_PALETTE,
 } from '../lib/catalog';
 import {
+  calculateFreightBase,
   calculateFuelStats,
   formatBRL,
   formatPhoneBR,
@@ -381,6 +388,10 @@ export function ManagerPanel({
   const [kmPerLiterInput, setKmPerLiterInput] = useState(
     String(settings.kmPerLiter ?? 35)
   );
+  const [freightCalcPrefs, setFreightCalcPrefs] = useState<FreightCalcPrefs>(
+    () => loadFreightCalcPrefs()
+  );
+  const radiusFormRef = useRef<HTMLFormElement | null>(null);
 
   const [storeWhatsappInput, setStoreWhatsappInput] = useState(
     settings.storeWhatsapp || ''
@@ -3505,8 +3516,37 @@ export function ManagerPanel({
                   </div>
                 </div>
 
+                {/* Freight Base Calculator for Manager */}
+                <FreightBaseCalculator
+                  fuelPricePerLiter={fuelPriceNum}
+                  kmPerLiter={kmPerLiterNum}
+                  zones={zones}
+                  prefs={freightCalcPrefs}
+                  onPrefsChange={setFreightCalcPrefs}
+                  onApplyToRadiusForm={(km, fee) => {
+                    const existing = zones.find(
+                      (z) => typeof z.maxKm === 'number' && Math.abs(z.maxKm - km) < 0.01
+                    );
+                    if (existing) {
+                      startEditRadius(existing);
+                      setRadiusKmInput(String(km));
+                      setZoneFee(fee.toFixed(2));
+                    } else {
+                      setEditingZoneId(null);
+                      setRadiusKmInput(String(km));
+                      setZoneFee(fee.toFixed(2));
+                      setZoneName('');
+                    }
+                    radiusFormRef.current?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'center',
+                    });
+                  }}
+                />
+
                 {/* Circular Radius Builder */}
                 <form
+                  ref={radiusFormRef}
                   onSubmit={handleSaveZone}
                   className="bg-white border border-neutral-200 rounded-2xl p-5 space-y-4"
                 >
@@ -3521,14 +3561,24 @@ export function ManagerPanel({
                         Ex.: 1º Raio até 1 km por R$ 5,00; 2º Raio até 3 km por R$ 7,00. O círculo aparece em tempo real no mapa.
                       </p>
                     </div>
-                    {previewKmNum > 0 && fuelStats.costPerKmRoundTrip > 0 && (
-                      <div className="px-3 py-1.5 bg-neutral-100 rounded-lg text-xs text-neutral-700 tabular-nums">
-                        Custo gasolina até {previewKmNum} km (ida e volta):{' '}
-                        <strong className="text-neutral-900">
-                          {formatBRL(previewKmNum * fuelStats.costPerKmRoundTrip)}
-                        </strong>
-                      </div>
-                    )}
+                    {previewKmNum > 0 && (() => {
+                      const previewBase = calculateFreightBase(
+                        previewKmNum,
+                        toFreightConfig(freightCalcPrefs, fuelPriceNum, kmPerLiterNum)
+                      );
+                      return (
+                        <div className="px-3 py-1.5 bg-yellow-50 border border-yellow-200 rounded-lg text-xs text-neutral-700 tabular-nums">
+                          Base até {previewKmNum} km: mín.{' '}
+                          <strong className="text-neutral-900">
+                            {formatBRL(previewBase.breakEvenCost)}
+                          </strong>{' '}
+                          · Sugerido:{' '}
+                          <strong className="text-red-700">
+                            {formatBRL(previewBase.suggestedFee)}
+                          </strong>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -3636,8 +3686,6 @@ export function ManagerPanel({
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                   {sortedZones.map((zone) => {
                     const radiusKm = zone.maxKm ?? 0;
-                    const fuelEstRoundTrip = radiusKm * fuelStats.costPerKmRoundTrip;
-                    const netMargin = zone.fee - fuelEstRoundTrip;
                     return (
                       <div
                         key={zone.id}
@@ -3666,18 +3714,46 @@ export function ManagerPanel({
                               : `Zona por bairro/CEP · Previsão: ${zone.estimatedMinutes}–${zone.estimatedMinutes + 10} min`}
                           </p>
 
-                          {radiusKm > 0 && fuelStats.costPerKmRoundTrip > 0 && (
-                            <p className="text-[11px] text-neutral-500 tabular-nums">
-                              Gasolina est. (ida/volta): {formatBRL(fuelEstRoundTrip)} · Sobra:{' '}
-                              <strong
-                                className={
-                                  netMargin >= 0 ? 'text-green-700' : 'text-red-700'
-                                }
-                              >
-                                {formatBRL(netMargin)}
-                              </strong>
-                            </p>
-                          )}
+                          {radiusKm > 0 && (() => {
+                            const zoneBase = calculateFreightBase(
+                              radiusKm,
+                              toFreightConfig(freightCalcPrefs, fuelPriceNum, kmPerLiterNum)
+                            );
+                            const realMargin = zone.fee - zoneBase.breakEvenCost;
+                            return (
+                              <div className="text-[11px] text-neutral-500 tabular-nums space-y-0.5">
+                                {fuelStats.costPerKmRoundTrip > 0 && (
+                                  <p>
+                                    Gasolina est. ({zoneBase.totalKm.toFixed(1).replace('.', ',')} km):{' '}
+                                    {formatBRL(zoneBase.fuelCost)} · Sobra s/ gasolina:{' '}
+                                    <strong
+                                      className={
+                                        zone.fee - zoneBase.fuelCost >= 0
+                                          ? 'text-green-700'
+                                          : 'text-red-700'
+                                      }
+                                    >
+                                      {formatBRL(zone.fee - zoneBase.fuelCost)}
+                                    </strong>
+                                  </p>
+                                )}
+                                <p>
+                                  Custo base mín.: {formatBRL(zoneBase.breakEvenCost)} · Resultado:{' '}
+                                  <strong
+                                    className={
+                                      realMargin >= 0 ? 'text-green-700' : 'text-red-700'
+                                    }
+                                  >
+                                    {realMargin >= 0 ? '+' : ''}
+                                    {formatBRL(realMargin)}
+                                  </strong>{' '}
+                                  <span className="text-neutral-400">
+                                    (sug. {formatBRL(zoneBase.suggestedFee)})
+                                  </span>
+                                </p>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100">

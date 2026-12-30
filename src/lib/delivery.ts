@@ -187,6 +187,68 @@ export function calculateFuelStats(
   };
 }
 
+export interface FreightBaseConfig {
+  fuelPricePerLiter: number;
+  kmPerLiter: number;
+  roundTrip: boolean;
+  routeFactor: number;
+  fixedFee: number;
+  maintenancePerKm: number;
+  marginPercent: number;
+}
+
+export interface FreightBaseBreakdown {
+  radiusKm: number;
+  oneWayRealKm: number;
+  totalKm: number;
+  litersUsed: number;
+  fuelCost: number;
+  maintenanceCost: number;
+  fixedCost: number;
+  breakEvenCost: number;
+  marginValue: number;
+  rawSuggestedFee: number;
+  suggestedFee: number;
+}
+
+export function calculateFreightBase(
+  radiusKm: number,
+  config: FreightBaseConfig
+): FreightBaseBreakdown {
+  const safeRadius = Math.max(0, Number(radiusKm) || 0);
+  const fuelPrice = Math.max(0, Number(config.fuelPricePerLiter) || 0);
+  const kmPerLiter = Math.max(0, Number(config.kmPerLiter) || 0);
+  const routeFactor = Math.max(1, Math.min(3, Number(config.routeFactor) || 1));
+  const fixedCost = Math.max(0, Number(config.fixedFee) || 0);
+  const maintenancePerKm = Math.max(0, Number(config.maintenancePerKm) || 0);
+  const marginPercent = Math.max(0, Math.min(200, Number(config.marginPercent) || 0));
+
+  const oneWayRealKm = safeRadius * routeFactor;
+  const totalKm = config.roundTrip ? oneWayRealKm * 2 : oneWayRealKm;
+  const litersUsed = kmPerLiter > 0 ? totalKm / kmPerLiter : 0;
+  const fuelCost = litersUsed * fuelPrice;
+  const maintenanceCost = totalKm * maintenancePerKm;
+  const breakEvenCost = fuelCost + maintenanceCost + fixedCost;
+  const marginValue = breakEvenCost * (marginPercent / 100);
+  const rawSuggestedFee = breakEvenCost + marginValue;
+  const suggestedFee =
+    rawSuggestedFee > 0 ? Math.ceil(rawSuggestedFee * 2 - 1e-9) / 2 : 0;
+
+  return {
+    radiusKm: safeRadius,
+    oneWayRealKm,
+    totalKm,
+    litersUsed,
+    fuelCost,
+    maintenanceCost,
+    fixedCost,
+    breakEvenCost,
+    marginValue,
+    rawSuggestedFee,
+    suggestedFee,
+  };
+}
+
 export function normalizeWhatsappBrazil(rawPhone: string): string {
   let digits = rawPhone.replace(/\D/g, '');
   if (!digits) return '';
