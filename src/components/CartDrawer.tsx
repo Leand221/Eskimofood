@@ -17,6 +17,7 @@ import {
   Plus,
   QrCode,
   ShoppingBag,
+  Sparkles,
   Trash2,
   Truck,
   User,
@@ -39,11 +40,18 @@ import {
   lookupCep,
   recognizeDeliveryFee,
   reverseGeocodeCoords,
+  type GeocodePrecision,
 } from '../lib/delivery';
+import {
+  getCrossSellRecommendations,
+  getFreeDeliveryUpsellProducts,
+  getOrderBumpOffer,
+} from '../lib/recommendations';
 import type {
   CartItem,
   DeliveryZone,
   PaymentMethod,
+  Product,
   StoreOpenStatus,
   StoreSettings,
 } from '../types';
@@ -52,6 +60,7 @@ interface CartDrawerProps {
   open: boolean;
   onClose: () => void;
   items: CartItem[];
+  allProducts?: Product[];
   onAdd: (product: CartItem['product']) => void;
   onDecrement: (productId: string) => void;
   onRemove: (productId: string) => void;
@@ -83,6 +92,7 @@ export function CartDrawer({
   open,
   onClose,
   items,
+  allProducts = [],
   onAdd,
   onDecrement,
   onRemove,
@@ -93,6 +103,8 @@ export function CartDrawer({
   connectedStoreWhatsapp,
 }: CartDrawerProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const gpsWatchIdRef = useRef<number | null>(null);
+  const gpsStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [step, setStep] = useState<CheckoutStep>(1);
   const [customerName, setCustomerName] = useState('');
@@ -110,12 +122,16 @@ export function CartDrawer({
   const [cepState, setCepState] = useState('');
   const [customerLat, setCustomerLat] = useState<number | null>(null);
   const [customerLng, setCustomerLng] = useState<number | null>(null);
+  const [customerAccuracyMeters, setCustomerAccuracyMeters] = useState<number | null>(null);
+  const [pinPrecision, setPinPrecision] = useState<'gps' | 'manual' | GeocodePrecision | null>(null);
+  const [snappingAddress, setSnappingAddress] = useState(false);
   const [manualPinLocked, setManualPinLocked] = useState(false);
   const [locationCoords, setLocationCoords] = useState('');
   const [locationUrl, setLocationUrl] = useState('');
   const [locating, setLocating] = useState(false);
   const [locationNote, setLocationNote] = useState('');
   const [locationConfirmedInline, setLocationConfirmedInline] = useState(false);
+  const [orderBumpId, setOrderBumpId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [handoff, setHandoff] = useState<HandoffState | null>(null);
@@ -175,6 +191,56 @@ export function CartDrawer({
   const missingQtyForFreeDelivery =
     freeSummary.minQty > 0 ? Math.max(0, freeSummary.minQty - itemCount) : 0;
 
+  const freeDeliveryUpsells = useMemo(() => {
+    if (deliveryInfo.isFreeDelivery || allProducts.length === 0) return [];
+    return getFreeDeliveryUpsellProducts(
+      allProducts,
+      items,
+      missingForFreeDelivery,
+      missingQtyForFreeDelivery,
+      2
+    );
+  }, [
+    deliveryInfo.isFreeDelivery,
+    allProducts,
+    items,
+    missingForFreeDelivery,
+    missingQtyForFreeDelivery,
+  ]);
+
+  const crossSellSuggestions = useMemo(() => {
+    if (allProducts.length === 0 || items.length === 0) return [];
+    const exclude = new Set(freeDeliveryUpsells.map((p) => p.id));
+    return getCrossSellRecommendations(allProducts, items, 4, exclude);
+  }, [allProducts, items, freeDeliveryUpsells]);
+
+  const orderBumpOffer = useMemo(() => {
+    if (allProducts.length === 0 || items.length === 0) return null;
+    return getOrderBumpOffer(allProducts, items, orderBumpId);
+  }, [allProducts, items, orderBumpId]);
+
+  const isOrderBumpInCart = useMemo(
+    () =>
+      Boolean(
+        orderBumpOffer &&
+          items.some((i) => i.product.id === orderBumpOffer.product.id)
+      ),
+    [orderBumpOffer, items]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+        gpsWatchIdRef.current = null;
+      }
+      if (gpsStopTimerRef.current) {
+        clearTimeout(gpsStopTimerRef.current);
+        gpsStopTimerRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
@@ -184,6 +250,7 @@ export function CartDrawer({
   useEffect(() => {
     if (items.length === 0 && !handoff) {
       setStep(1);
+      setOrderBumpId(null);
     }
   }, [items.length, handoff]);
 
@@ -239,6 +306,16 @@ export function CartDrawer({
       if (cancelled || !geo) return;
       setCustomerLat(geo.lat);
       setCustomerLng(geo.lng);
+      setCustomerAccuracyMeters(
+        geo.precision === 'exact'
+          ? 15
+          : geo.precision === 'street'
+            ? 80
+            : geo.precision === 'neighborhood'
+              ? 350
+              : 500
+      );
+      setPinPrecision(geo.precision);
       setLocationCoords(`${geo.lat.toFixed(6)},${geo.lng.toFixed(6)}`);
       setLocationUrl(buildCoordsMapsUrl(geo.lat, geo.lng));
     }, 650);
@@ -292,15 +369,78 @@ export function CartDrawer({
     setStep(targetStep);
   }
 
+  function stopGpsWatch() {
+    if (gpsWatchIdRef.current !== null && navigator.geolocation) {
+      navigator.geolocation.clearWatch(gpsWatchIdRef.current);
+      gpsWatchIdRef.current = null;
+    }
+    if (gpsStopTimerRef.current) {
+      clearTimeout(gpsStopTimerRef.current);
+      gpsStopTimerRef.current = null;
+    }
+  }
+
+  async function handleSnapPinToAddress() {
+    const cepDigits = addressCep.replace(/\D/g, '');
+    if (addressStreet.trim().length < 2 && cepDigits.length !== 8) {
+      setLocationNote('Digite sua rua e número ou o CEP antes de posicionar o pino.');
+      return;
+    }
+    stopGpsWatch();
+    setLocating(false);
+    setSnappingAddress(true);
+    setLocationConfirmedInline(false);
+    setLocationNote('Localizando endereço e número com precisão...');
+    const geo = await forwardGeocodeAddress({
+      street: addressStreet.trim(),
+      number: addressNumber.trim(),
+      neighborhood: addressNeighborhood.trim(),
+      city: cepCity,
+      state: cepState,
+      cep: cepDigits.length === 8 ? addressCep.trim() : undefined,
+    });
+    setSnappingAddress(false);
+    if (!geo) {
+      setLocationNote(
+        'Não achamos esse número no mapa. Toque no mapa ou arraste o pino verde até sua casa.'
+      );
+      return;
+    }
+    setManualPinLocked(false);
+    setCustomerLat(geo.lat);
+    setCustomerLng(geo.lng);
+    setPinPrecision(geo.precision);
+    setCustomerAccuracyMeters(
+      geo.precision === 'exact'
+        ? 15
+        : geo.precision === 'street'
+          ? 70
+          : geo.precision === 'neighborhood'
+            ? 320
+            : 450
+    );
+    setLocationCoords(`${geo.lat.toFixed(6)},${geo.lng.toFixed(6)}`);
+    setLocationUrl(buildCoordsMapsUrl(geo.lat, geo.lng));
+    setLocationNote(
+      geo.precision === 'exact'
+        ? 'Endereço exato encontrado! Confira o pino verde no mapa e marque a confirmação.'
+        : 'Rua encontrada — confira o mapa e, se precisar, arraste o pino verde até a frente da sua casa.'
+    );
+  }
+
   async function handleCustomerMapAdjust(lat: number, lng: number) {
+    stopGpsWatch();
+    setLocating(false);
     setManualPinLocked(true);
     setCustomerLat(lat);
     setCustomerLng(lng);
+    setCustomerAccuracyMeters(5);
+    setPinPrecision('manual');
     const coords = `${lat.toFixed(6)},${lng.toFixed(6)}`;
     setLocationCoords(coords);
     setLocationUrl(buildCoordsMapsUrl(lat, lng));
     setLocationConfirmedInline(false);
-    setLocationNote('Pino ajustado no mapa! Agora confira os dados abaixo e marque a confirmação.');
+    setLocationNote('Pino ajustado exatamente no local escolhido! Confira os dados e marque a confirmação.');
 
     const rev = await reverseGeocodeCoords(lat, lng);
     if (rev) {
@@ -319,43 +459,103 @@ export function CartDrawer({
       setLocationNote('Geolocalização não disponível neste navegador. Preencha seu CEP abaixo.');
       return;
     }
+    stopGpsWatch();
     setLocating(true);
     setLocationConfirmedInline(false);
-    setLocationNote('Buscando sua localização pelo GPS...');
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude, longitude } = pos.coords;
-        const coords = `${latitude.toFixed(6)},${longitude.toFixed(6)}`;
-        const url = buildCoordsMapsUrl(latitude, longitude);
-        setManualPinLocked(true);
-        setCustomerLat(latitude);
-        setCustomerLng(longitude);
-        setLocationCoords(coords);
-        setLocationUrl(url);
-        setLocationNote('Localização capturada! Confira os campos preenchidos e marque a caixa de confirmação.');
+    setLocationNote('Calibrando GPS para máxima precisão...');
 
-        const rev = await reverseGeocodeCoords(latitude, longitude);
-        if (rev) {
-          if (rev.cep && rev.cep.replace(/\D/g, '').length === 8) {
-            setAddressCep(rev.cep);
-          }
-          if (rev.street && !addressStreet) setAddressStreet(rev.street);
-          if (rev.number && !addressNumber) setAddressNumber(rev.number);
-          if (rev.neighborhood && !addressNeighborhood) {
-            setAddressNeighborhood(rev.neighborhood);
-          }
-          if (rev.city && !cepCity) setCepCity(rev.city);
-        }
-        setLocating(false);
-      },
-      () => {
+    let bestPos: GeolocationPosition | null = null;
+    let settled = false;
+
+    const finalize = async (pos: GeolocationPosition | null, isTimeoutError = false) => {
+      if (settled) return;
+      settled = true;
+      stopGpsWatch();
+
+      if (!pos) {
         setLocating(false);
         setLocationNote(
-          'Não foi possível acessar o GPS. Sem problemas: digite seu CEP ou toque no mapa abaixo.'
+          isTimeoutError
+            ? 'Sinal de GPS demorou para responder. Digite seu CEP ou toque no mapa abaixo.'
+            : 'Não foi possível acessar o GPS. Sem problemas: digite seu CEP ou toque no mapa abaixo.'
         );
+        return;
+      }
+
+      const { latitude, longitude, accuracy } = pos.coords;
+      const safeAcc = Number.isFinite(accuracy) && accuracy > 0 ? Math.round(accuracy) : null;
+      const coords = `${latitude.toFixed(6)},${longitude.toFixed(6)}`;
+      const url = buildCoordsMapsUrl(latitude, longitude);
+      setManualPinLocked(true);
+      setCustomerLat(latitude);
+      setCustomerLng(longitude);
+      setCustomerAccuracyMeters(safeAcc);
+      setPinPrecision('gps');
+      setLocationCoords(coords);
+      setLocationUrl(url);
+
+      if (safeAcc !== null && safeAcc <= 25) {
+        setLocationNote(
+          `GPS com ótima precisão (±${safeAcc} m)! Confira o endereço e marque a confirmação.`
+        );
+      } else if (safeAcc !== null && safeAcc <= 80) {
+        setLocationNote(
+          `GPS capturado (±${safeAcc} m). Se o pino estiver um pouco ao lado, arraste-o até sua casa.`
+        );
+      } else {
+        setLocationNote(
+          safeAcc !== null
+            ? `Sinal aproximado (±${safeAcc} m). Arraste o pino verde no mapa até a frente da sua casa para maior precisão!`
+            : 'Localização capturada! Confira o pino no mapa e arraste se precisar ajustar.'
+        );
+      }
+
+      const rev = await reverseGeocodeCoords(latitude, longitude);
+      if (rev) {
+        if (rev.cep && rev.cep.replace(/\D/g, '').length === 8) {
+          setAddressCep(rev.cep);
+        }
+        if (rev.street) setAddressStreet(rev.street);
+        if (rev.number) setAddressNumber(rev.number);
+        if (rev.neighborhood) setAddressNeighborhood(rev.neighborhood);
+        if (rev.city) setCepCity(rev.city);
+      }
+      setLocating(false);
+    };
+
+    gpsWatchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!bestPos || pos.coords.accuracy < bestPos.coords.accuracy) {
+          bestPos = pos;
+          const acc = Math.round(pos.coords.accuracy || 0);
+          setCustomerLat(pos.coords.latitude);
+          setCustomerLng(pos.coords.longitude);
+          setCustomerAccuracyMeters(acc > 0 ? acc : null);
+          setPinPrecision('gps');
+          setLocationCoords(
+            `${pos.coords.latitude.toFixed(6)},${pos.coords.longitude.toFixed(6)}`
+          );
+          setLocationUrl(buildCoordsMapsUrl(pos.coords.latitude, pos.coords.longitude));
+          setLocationNote(`Refinando GPS... precisão atual: ±${acc} m`);
+        }
+        if (pos.coords.accuracy <= 15) {
+          finalize(pos);
+        }
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      (err) => {
+        if (bestPos) {
+          finalize(bestPos);
+        } else {
+          finalize(null, err.code === err.TIMEOUT);
+        }
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
     );
+
+    // After 8 seconds, lock in the most accurate reading received so far
+    gpsStopTimerRef.current = setTimeout(() => {
+      finalize(bestPos, !bestPos);
+    }, 8000);
   }
 
   async function handleCopyMessage() {
@@ -885,6 +1085,45 @@ export function CartDrawer({
                           </p>
                         )}
                       </div>
+
+                      {storeStatus.isOpen && freeDeliveryUpsells.length > 0 && (
+                        <div className="pt-2 border-t border-yellow-300/70 space-y-2">
+                          <p className="text-[11px] font-extrabold text-red-700 inline-flex items-center gap-1">
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Adicione para chegar mais rápido no frete grátis:
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {freeDeliveryUpsells.map((p) => (
+                              <div
+                                key={p.id}
+                                className="flex items-center gap-2 bg-white border border-yellow-300/80 rounded-xl p-2"
+                              >
+                                <img
+                                  src={p.imageUrl}
+                                  alt={p.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-10 h-10 rounded-lg object-cover bg-neutral-100 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-bold text-neutral-900 line-clamp-1">
+                                    {p.name}
+                                  </p>
+                                  <p className="text-[11px] font-bold text-red-600 tabular-nums">
+                                    {formatBRL(p.price)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => onAdd(p)}
+                                  className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold rounded-lg cursor-pointer shrink-0"
+                                >
+                                  + Add
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -960,6 +1199,58 @@ export function CartDrawer({
                   {formatBRL(subtotal)}
                 </span>
               </div>
+
+              {storeStatus.isOpen && crossSellSuggestions.length > 0 && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-neutral-900 inline-flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-red-600" />
+                      Complete seu pedido
+                    </p>
+                    <span className="text-[11px] text-neutral-500">
+                      Mesmo frete
+                    </span>
+                  </div>
+                  <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                    {crossSellSuggestions.map(({ product: rec, tag }) => (
+                      <div
+                        key={rec.id}
+                        className="w-[148px] shrink-0 bg-white border border-neutral-200 rounded-2xl overflow-hidden flex flex-col justify-between"
+                      >
+                        <div className="relative aspect-[16/10] w-full bg-neutral-50 overflow-hidden">
+                          <img
+                            src={rec.imageUrl}
+                            alt={rec.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute top-1.5 left-1.5 bg-yellow-400 text-red-950 text-[9px] font-extrabold px-1.5 py-0.5 rounded-md shadow-xs">
+                            {tag}
+                          </span>
+                        </div>
+                        <div className="p-2.5 flex flex-col gap-1.5">
+                          <p className="text-[11px] font-bold text-neutral-900 line-clamp-2 leading-tight min-h-[28px]">
+                            {rec.name}
+                          </p>
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-extrabold text-red-600 tabular-nums">
+                              {formatBRL(rec.price)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onAdd(rec)}
+                              className="h-7 px-2.5 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold rounded-lg cursor-pointer inline-flex items-center gap-0.5"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Add
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -1054,10 +1345,20 @@ export function CartDrawer({
 
               {(hasStoreCoords || (customerLat !== null && customerLng !== null)) && (
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-bold text-neutral-700">
-                      Mapa da entrega (toque ou arraste o pino verde):
+                      Mapa da entrega (arraste o pino verde até sua porta):
                     </p>
+                    <button
+                      type="button"
+                      onClick={handleSnapPinToAddress}
+                      disabled={snappingAddress}
+                      className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      {snappingAddress
+                        ? 'Buscando endereço...'
+                        : 'Posicionar pino pelo endereço'}
+                    </button>
                   </div>
                   <DeliveryRadiusMap
                     mode="customer"
@@ -1065,8 +1366,9 @@ export function CartDrawer({
                     storeLng={settings.storeLng}
                     customerLat={customerLat}
                     customerLng={customerLng}
+                    customerAccuracyMeters={customerAccuracyMeters}
                     zones={zones}
-                    heightClassName="h-[210px]"
+                    heightClassName="h-[240px]"
                     onCustomerLocationChange={handleCustomerMapAdjust}
                   />
                 </div>
@@ -1210,41 +1512,104 @@ export function CartDrawer({
                 </div>
               )}
 
-              {locationCoords && (
-                <div className="bg-green-50 border-2 border-green-300 rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs sm:text-sm font-extrabold text-green-950">
-                      Localização detectada no mapa
-                    </span>
-                    {locationUrl && (
-                      <a
-                        href={locationUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-bold text-green-800 hover:underline shrink-0"
-                      >
-                        Abrir Maps
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
+              {locationCoords && (() => {
+                const isLowAccuracy =
+                  (pinPrecision === 'gps' &&
+                    customerAccuracyMeters !== null &&
+                    customerAccuracyMeters > 60) ||
+                  pinPrecision === 'neighborhood' ||
+                  pinPrecision === 'cep';
+                const precisionText =
+                  pinPrecision === 'manual'
+                    ? 'Pino ajustado manualmente'
+                    : pinPrecision === 'gps'
+                      ? customerAccuracyMeters !== null
+                        ? `GPS (±${customerAccuracyMeters} m)`
+                        : 'GPS'
+                      : pinPrecision === 'exact'
+                        ? 'Número exato encontrado'
+                        : pinPrecision === 'street'
+                          ? 'Aproximado pela rua'
+                          : pinPrecision === 'neighborhood'
+                            ? 'Aproximado pelo bairro — arraste o pino'
+                            : pinPrecision === 'cep'
+                              ? 'Aproximado pelo CEP — arraste o pino'
+                              : 'Detectado no mapa';
+
+                return (
+                  <div
+                    className={`rounded-2xl p-4 space-y-3 border-2 ${
+                      isLowAccuracy
+                        ? 'bg-amber-50 border-amber-300'
+                        : 'bg-green-50 border-green-300'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-xs sm:text-sm font-extrabold ${
+                            isLowAccuracy ? 'text-amber-950' : 'text-green-950'
+                          }`}
+                        >
+                          Localização no mapa
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
+                            isLowAccuracy
+                              ? 'bg-amber-200 text-amber-950'
+                              : 'bg-green-200 text-green-950'
+                          }`}
+                        >
+                          {precisionText}
+                        </span>
+                      </div>
+                      {locationUrl && (
+                        <a
+                          href={locationUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className={`inline-flex items-center gap-1 text-xs font-bold hover:underline shrink-0 ${
+                            isLowAccuracy ? 'text-amber-900' : 'text-green-800'
+                          }`}
+                        >
+                          Abrir Maps
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                    </div>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        isLowAccuracy ? 'text-amber-900' : 'text-green-900'
+                      }`}
+                    >
+                      {addressStreet || 'Rua não informada'}
+                      {addressNumber ? `, ${addressNumber}` : ''}
+                      {addressNeighborhood ? ` · ${addressNeighborhood}` : ''}
+                      {addressCep ? ` · CEP ${addressCep}` : ''}
+                    </p>
+                    {isLowAccuracy && (
+                      <p className="text-[11px] font-semibold text-amber-900">
+                        Para o entregador chegar sem erro, arraste o pino verde no mapa acima exatamente até a entrada da sua casa.
+                      </p>
                     )}
+                    <label
+                      className={`flex items-center gap-3 min-h-[44px] px-3.5 py-2.5 bg-white rounded-xl border font-bold text-xs sm:text-sm cursor-pointer ${
+                        isLowAccuracy
+                          ? 'border-amber-300 text-amber-950'
+                          : 'border-green-300 text-green-950'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={locationConfirmedInline}
+                        onChange={(e) => setLocationConfirmedInline(e.target.checked)}
+                        className="w-5 h-5 rounded border-green-600 text-green-600 shrink-0"
+                      />
+                      <span>Confirmo que o endereço e o pino verde estão na minha casa</span>
+                    </label>
                   </div>
-                  <p className="text-xs text-green-900 leading-relaxed">
-                    {addressStreet || 'Rua não informada'}
-                    {addressNumber ? `, ${addressNumber}` : ''}
-                    {addressNeighborhood ? ` · ${addressNeighborhood}` : ''}
-                    {addressCep ? ` · CEP ${addressCep}` : ''}
-                  </p>
-                  <label className="flex items-center gap-3 min-h-[44px] px-3.5 py-2.5 bg-white rounded-xl border border-green-300 font-bold text-xs sm:text-sm text-green-950 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={locationConfirmedInline}
-                      onChange={(e) => setLocationConfirmedInline(e.target.checked)}
-                      className="w-5 h-5 rounded border-green-600 text-green-600 shrink-0"
-                    />
-                    <span>Confirmo que o endereço e a localização no mapa estão corretos</span>
-                  </label>
-                </div>
-              )}
+                );
+              })()}
             </div>
           ) : step === 4 ? (
             /* STEP 4: PAGAMENTO NA ENTREGA */
@@ -1367,6 +1732,65 @@ export function CartDrawer({
                     className="w-full min-h-[48px] px-4 py-3 text-base sm:text-sm border border-neutral-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-red-600"
                   />
                 </div>
+              )}
+
+              {/* Order Bump (1-tap impulse add-on before confirming) */}
+              {storeStatus.isOpen && orderBumpOffer && (
+                <label
+                  className={`block border-2 border-dashed rounded-2xl p-4 cursor-pointer transition-colors ${
+                    isOrderBumpInCart
+                      ? 'border-green-500 bg-green-50/70'
+                      : 'border-amber-400 bg-yellow-50/90 hover:bg-yellow-50'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    <input
+                      type="checkbox"
+                      checked={isOrderBumpInCart}
+                      onChange={() => {
+                        const prod = orderBumpOffer.product;
+                        if (isOrderBumpInCart) {
+                          onRemove(prod.id);
+                          setOrderBumpId(null);
+                        } else {
+                          onAdd(prod);
+                          setOrderBumpId(prod.id);
+                        }
+                      }}
+                      className="mt-1 w-5 h-5 accent-red-600 rounded shrink-0 cursor-pointer"
+                    />
+                    <img
+                      src={orderBumpOffer.product.imageUrl}
+                      alt={orderBumpOffer.product.name}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-xl object-cover bg-white border border-amber-200 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p
+                        className={`text-[10px] font-extrabold uppercase tracking-wide inline-flex items-center gap-1 ${
+                          isOrderBumpInCart ? 'text-green-700' : 'text-red-700'
+                        }`}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        {isOrderBumpInCart
+                          ? 'Incluído no seu pedido!'
+                          : orderBumpOffer.badge}
+                      </p>
+                      <p className="text-xs sm:text-sm font-extrabold text-neutral-900">
+                        {orderBumpOffer.headline}
+                      </p>
+                      <p className="text-[11px] text-neutral-600 leading-snug">
+                        {orderBumpOffer.subline}
+                      </p>
+                      <p className="text-xs font-extrabold text-red-600 tabular-nums pt-0.5">
+                        + {formatBRL(orderBumpOffer.product.price)}{' '}
+                        <span className="font-medium text-neutral-500">
+                          (sem frete extra)
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                </label>
               )}
             </div>
           ) : (
@@ -1503,6 +1927,56 @@ export function CartDrawer({
                   </div>
                 </div>
               </div>
+
+              {/* Last-chance Order Bump in final confirmation step */}
+              {storeStatus.isOpen && orderBumpOffer && (
+                <label
+                  className={`block border-2 border-dashed rounded-2xl p-3.5 cursor-pointer transition-colors ${
+                    isOrderBumpInCart
+                      ? 'border-green-500 bg-green-50/70'
+                      : 'border-amber-400 bg-yellow-50/90 hover:bg-yellow-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={isOrderBumpInCart}
+                      onChange={() => {
+                        const prod = orderBumpOffer.product;
+                        if (isOrderBumpInCart) {
+                          onRemove(prod.id);
+                          setOrderBumpId(null);
+                        } else {
+                          onAdd(prod);
+                          setOrderBumpId(prod.id);
+                        }
+                      }}
+                      className="w-5 h-5 accent-red-600 rounded shrink-0 cursor-pointer"
+                    />
+                    <img
+                      src={orderBumpOffer.product.imageUrl}
+                      alt={orderBumpOffer.product.name}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-xl object-cover bg-white border border-amber-200 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`text-[10px] font-extrabold uppercase tracking-wide ${
+                          isOrderBumpInCart ? 'text-green-700' : 'text-red-700'
+                        }`}
+                      >
+                        {isOrderBumpInCart ? 'Adicionado!' : 'Última chance · Order Bump'}
+                      </p>
+                      <p className="text-xs font-bold text-neutral-900 truncate">
+                        {orderBumpOffer.product.name}
+                      </p>
+                      <p className="text-[11px] font-extrabold text-red-600 tabular-nums">
+                        + {formatBRL(orderBumpOffer.product.price)}
+                      </p>
+                    </div>
+                  </div>
+                </label>
+              )}
             </div>
           )}
 

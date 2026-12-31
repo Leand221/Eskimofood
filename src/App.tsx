@@ -1090,6 +1090,7 @@ export default function App() {
 
         <ProductQuickViewModal
           product={inspectedProduct}
+          allProducts={products}
           groupLabel={
             inspectedProduct ? groupLabelMap[inspectedProduct.category] : undefined
           }
@@ -1103,6 +1104,7 @@ export default function App() {
           open={cartOpen}
           onClose={() => setCartOpen(false)}
           items={cart}
+          allProducts={products}
           onAdd={addToCart}
           onDecrement={decrementCart}
           onRemove={removeFromCart}

@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react';
-import { IceCreamCone, Lock, Minus, Plus, ShoppingBag, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { IceCreamCone, Lock, Minus, Plus, ShoppingBag, Sparkles, X } from 'lucide-react';
 import { CATEGORY_LABELS } from '../lib/catalog';
 import { formatBRL } from '../lib/delivery';
+import {
+  getCrossSellRecommendations,
+  getProductUpsell,
+} from '../lib/recommendations';
 import type { Product } from '../types';
 
 interface ProductQuickViewModalProps {
   product: Product | null;
+  allProducts?: Product[];
   groupLabel?: string;
   quantityInCart: number;
   storeOpen: boolean;
@@ -15,6 +20,7 @@ interface ProductQuickViewModalProps {
 
 export function ProductQuickViewModal({
   product,
+  allProducts = [],
   groupLabel,
   quantityInCart,
   storeOpen,
@@ -23,6 +29,23 @@ export function ProductQuickViewModal({
 }: ProductQuickViewModalProps) {
   const [qtyToAdd, setQtyToAdd] = useState(1);
   const [imageFailed, setImageFailed] = useState(false);
+
+  const upsell = useMemo(
+    () => (product ? getProductUpsell(allProducts, product) : null),
+    [allProducts, product]
+  );
+
+  const crossSells = useMemo(() => {
+    if (!product || allProducts.length === 0) return [];
+    const exclude = new Set<string>([product.id]);
+    if (upsell) exclude.add(upsell.product.id);
+    return getCrossSellRecommendations(
+      allProducts,
+      [{ product, quantity: 1 }],
+      2,
+      exclude
+    );
+  }, [allProducts, product, upsell]);
 
   useEffect(() => {
     setQtyToAdd(1);
@@ -183,6 +206,75 @@ export function ProductQuickViewModal({
                 </span>
                 <span>{formatBRL(product.price * qtyToAdd)}</span>
               </button>
+            </div>
+          )}
+
+          {storeOpen && (upsell || crossSells.length > 0) && (
+            <div className="pt-3 border-t border-neutral-100 space-y-2.5">
+              {upsell && (
+                <div className="bg-yellow-50/90 border border-yellow-300 rounded-2xl p-3 flex items-center gap-3">
+                  <img
+                    src={upsell.product.imageUrl}
+                    alt={upsell.product.name}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-xl object-cover bg-white shrink-0 border border-yellow-200"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wide text-red-700">
+                      <Sparkles className="w-3 h-3" />
+                      {upsell.tag}
+                    </p>
+                    <p className="text-xs font-bold text-neutral-900 truncate">
+                      {upsell.product.name}
+                    </p>
+                    <p className="text-[11px] text-neutral-600 truncate">
+                      {upsell.reason}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAddMultiple(upsell.product, 1)}
+                    className="shrink-0 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold rounded-lg cursor-pointer tabular-nums"
+                  >
+                    + {formatBRL(upsell.product.price)}
+                  </button>
+                </div>
+              )}
+
+              {crossSells.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold text-neutral-700">
+                    Combine no mesmo pedido:
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {crossSells.map(({ product: rec }) => (
+                      <div
+                        key={rec.id}
+                        className="flex items-center gap-2 p-2 rounded-xl border border-neutral-200 bg-neutral-50/60"
+                      >
+                        <img
+                          src={rec.imageUrl}
+                          alt={rec.name}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-lg object-cover bg-white shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[11px] font-bold text-neutral-900 line-clamp-1">
+                            {rec.name}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => onAddMultiple(rec, 1)}
+                            className="text-[11px] font-extrabold text-red-600 hover:underline cursor-pointer tabular-nums"
+                          >
+                            + {formatBRL(rec.price)}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

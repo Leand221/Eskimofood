@@ -10,6 +10,7 @@ interface DeliveryRadiusMapProps {
   storeLng?: number | null;
   customerLat?: number | null;
   customerLng?: number | null;
+  customerAccuracyMeters?: number | null;
   zones: DeliveryZone[];
   previewRadiusKm?: number | null;
   heightClassName?: string;
@@ -43,6 +44,7 @@ export function DeliveryRadiusMap({
   storeLng,
   customerLat,
   customerLng,
+  customerAccuracyMeters,
   zones,
   previewRadiusKm,
   heightClassName = 'h-[360px]',
@@ -195,6 +197,32 @@ export function DeliveryRadiusMap({
       const cLat = customerLat as number;
       const cLng = customerLng as number;
 
+      if (
+        mode === 'customer' &&
+        typeof customerAccuracyMeters === 'number' &&
+        Number.isFinite(customerAccuracyMeters) &&
+        customerAccuracyMeters > 0
+      ) {
+        const ringColor =
+          customerAccuracyMeters <= 30
+            ? '#16a34a'
+            : customerAccuracyMeters <= 100
+              ? '#d97706'
+              : '#dc2626';
+        const accuracyCircle = L.circle([cLat, cLng], {
+          radius: Math.min(customerAccuracyMeters, 1500),
+          color: ringColor,
+          fillColor: ringColor,
+          fillOpacity: 0.14,
+          weight: 1.5,
+          dashArray: '4 4',
+        });
+        accuracyCircle.bindTooltip(
+          `Margem estimada do GPS: ±${Math.round(customerAccuracyMeters)} m`
+        );
+        accuracyCircle.addTo(group);
+      }
+
       if (hasStore) {
         L.polyline(
           [
@@ -226,7 +254,19 @@ export function DeliveryRadiusMap({
       customerMarker.addTo(group);
     }
 
-    if (boundsList.length > 0 && hasStore) {
+    if (mode === 'customer' && hasCustomer) {
+      // Zoom closely around customer pin so street/house-level adjustment is effortless
+      const targetZoom =
+        typeof customerAccuracyMeters === 'number' && customerAccuracyMeters > 150
+          ? 16
+          : 18;
+      if (!hasFittedInitialRef.current || map.getZoom() < 15) {
+        map.setView([customerLat as number, customerLng as number], targetZoom);
+      } else {
+        map.panTo([customerLat as number, customerLng as number], { animate: true });
+      }
+      hasFittedInitialRef.current = true;
+    } else if (boundsList.length > 0 && hasStore) {
       let combined = boundsList[0];
       for (let i = 1; i < boundsList.length; i++) {
         combined = combined.extend(boundsList[i]);
@@ -241,11 +281,11 @@ export function DeliveryRadiusMap({
         [storeLat as number, storeLng as number],
         [customerLat as number, customerLng as number]
       );
-      map.fitBounds(pairBounds, { padding: [36, 36], maxZoom: 15 });
+      map.fitBounds(pairBounds, { padding: [36, 36], maxZoom: 16 });
     } else if (hasStore) {
       map.setView([storeLat as number, storeLng as number], 14);
     } else if (hasCustomer) {
-      map.setView([customerLat as number, customerLng as number], 15);
+      map.setView([customerLat as number, customerLng as number], 17);
     }
 
     setTimeout(() => {
@@ -259,14 +299,35 @@ export function DeliveryRadiusMap({
     storeLng,
     customerLat,
     customerLng,
+    customerAccuracyMeters,
     zones,
     previewRadiusKm,
   ]);
 
+  function handleFocusCustomerPin() {
+    if (!mapRef.current || !hasCustomer) return;
+    mapRef.current.setView(
+      [customerLat as number, customerLng as number],
+      18,
+      { animate: true }
+    );
+  }
+
   return (
-    <div
-      ref={containerRef}
-      className={`w-full ${heightClassName} rounded-2xl overflow-hidden border border-neutral-200 bg-neutral-100 relative z-0`}
-    />
+    <div className="relative">
+      <div
+        ref={containerRef}
+        className={`w-full ${heightClassName} rounded-2xl overflow-hidden border border-neutral-200 bg-neutral-100 relative z-0`}
+      />
+      {mode === 'customer' && hasCustomer && (
+        <button
+          type="button"
+          onClick={handleFocusCustomerPin}
+          className="absolute bottom-2.5 right-2.5 z-[400] px-2.5 py-1.5 bg-white/95 hover:bg-white border border-neutral-300 shadow-sm rounded-lg text-[11px] font-bold text-neutral-800 cursor-pointer"
+        >
+          Dar zoom na casa
+        </button>
+      )}
+    </div>
   );
 }

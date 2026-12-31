@@ -748,7 +748,7 @@ export async function reverseGeocodeCoords(
 ): Promise<ReverseGeocodedAddress | null> {
   try {
     const resp = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=pt-BR`
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=pt-BR`
     );
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
@@ -756,6 +756,7 @@ export async function reverseGeocodeCoords(
       address?: {
         postcode?: string;
         road?: string;
+        pedestrian?: string;
         house_number?: string;
         suburb?: string;
         neighbourhood?: string;
@@ -771,7 +772,7 @@ export async function reverseGeocodeCoords(
     if (!addr) return null;
     return {
       cep: addr.postcode ? formatCepBR(addr.postcode) : undefined,
-      street: addr.road,
+      street: addr.road || addr.pedestrian,
       number: addr.house_number,
       neighborhood:
         addr.suburb || addr.neighbourhood || addr.quarter || addr.city_district,
@@ -783,6 +784,39 @@ export async function reverseGeocodeCoords(
   }
 }
 
+export type GeocodePrecision = 'exact' | 'street' | 'neighborhood' | 'cep';
+
+export interface ForwardGeocodeResult {
+  lat: number;
+  lng: number;
+  displayName: string;
+  precision: GeocodePrecision;
+}
+
+function classifyNominatimPrecision(
+  item: { addresstype?: string; type?: string; class?: string },
+  fallback: GeocodePrecision
+): GeocodePrecision {
+  const kind = `${item.addresstype || ''} ${item.type || ''}`.toLowerCase();
+  if (
+    /\b(house|building|house_number|apartment|residential_building|shop|amenity|office)\b/.test(
+      kind
+    )
+  ) {
+    return 'exact';
+  }
+  if (/\b(road|street|residential|living_street|pedestrian|highway|avenue)\b/.test(kind)) {
+    return 'street';
+  }
+  if (/\b(suburb|neighbourhood|quarter|city_district)\b/.test(kind)) {
+    return 'neighborhood';
+  }
+  if (/\b(postcode)\b/.test(kind)) {
+    return 'cep';
+  }
+  return fallback;
+}
+
 export async function forwardGeocodeAddress(params: {
   query?: string;
   street?: string;
@@ -791,51 +825,99 @@ export async function forwardGeocodeAddress(params: {
   city?: string;
   state?: string;
   cep?: string;
-}): Promise<{ lat: number; lng: number; displayName: string } | null> {
+}): Promise<ForwardGeocodeResult | null> {
   const rawQuery = params.query?.trim();
-  const candidates: string[] = [];
+  const candidates: Array<{ url: string; label: string; fallback: GeocodePrecision }> = [];
+  const base =
+    'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&addressdetails=1&accept-language=pt-BR';
 
   if (rawQuery) {
-    candidates.push(rawQuery);
+    candidates.push({
+      url: `${base}&q=${encodeURIComponent(rawQuery)}`,
+      label: rawQuery,
+      fallback: 'street',
+    });
   } else {
-    const streetLine = [params.street, params.number].filter(Boolean).join(', ');
+    const cleanStreet = params.street?.trim() || '';
+    const cleanNumber = params.number?.trim() || '';
+    const cleanNeighborhood = params.neighborhood?.trim() || '';
+    const cleanCity = params.city?.trim() || '';
+    const cleanState = params.state?.trim() || '';
+    const cleanCep = params.cep?.replace(/\D/g, '') || '';
+    const formattedCep = cleanCep.length === 8 ? formatCepBR(cleanCep) : '';
+
+    // 1. Structured search with house number (highest Nominatim accuracy)
+    if (cleanStreet && (cleanCity || formattedCep)) {
+      const sp = new URLSearchParams();
+      sp.set('street', cleanNumber ? `${cleanNumber} ${cleanStreet}` : cleanStreet);
+      if (cleanCity) sp.set('city', cleanCity);
+      if (cleanState) sp.set('state', cleanState);
+      if (formattedCep) sp.set('postalcode', formattedCep);
+      sp.set('country', 'Brasil');
+      candidates.push({
+        url: `${base}&${sp.toString()}`,
+        label: [cleanStreet, cleanNumber, cleanNeighborhood, cleanCity].filter(Boolean).join(', '),
+        fallback: cleanNumber ? 'exact' : 'street',
+      });
+    }
+
+    // 2. Full free-text query including number and neighborhood
+    const streetLine = [cleanStreet, cleanNumber].filter(Boolean).join(', ');
     const fullParts = [
       streetLine,
-      params.neighborhood,
-      params.city,
-      params.state,
-      params.cep,
+      cleanNeighborhood,
+      cleanCity,
+      cleanState,
+      formattedCep,
       'Brasil',
     ].filter(Boolean);
     if (fullParts.length > 1) {
-      candidates.push(fullParts.join(', '));
+      const label = fullParts.join(', ');
+      candidates.push({
+        url: `${base}&q=${encodeURIComponent(label)}`,
+        label,
+        fallback: cleanNumber ? 'street' : 'neighborhood',
+      });
     }
+
+    // 3. Street + city (without number)
     const fallbackParts = [
-      params.street || params.neighborhood,
-      params.city,
-      params.state,
+      cleanStreet || cleanNeighborhood,
+      cleanCity,
+      cleanState,
       'Brasil',
     ].filter(Boolean);
     if (fallbackParts.length > 1) {
-      candidates.push(fallbackParts.join(', '));
+      const label = fallbackParts.join(', ');
+      candidates.push({
+        url: `${base}&q=${encodeURIComponent(label)}`,
+        label,
+        fallback: cleanStreet ? 'street' : 'neighborhood',
+      });
     }
-    if (params.cep) {
-      candidates.push(`${params.cep}, Brasil`);
+
+    // 4. CEP fallback
+    if (formattedCep) {
+      const label = `${formattedCep}, Brasil`;
+      candidates.push({
+        url: `${base}&q=${encodeURIComponent(label)}`,
+        label,
+        fallback: 'cep',
+      });
     }
   }
 
-  for (const q of candidates) {
+  for (const candidate of candidates) {
     try {
-      const resp = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&accept-language=pt-BR&q=${encodeURIComponent(
-          q
-        )}`
-      );
+      const resp = await fetch(candidate.url);
       if (!resp.ok) continue;
       const results = (await resp.json()) as Array<{
         lat?: string;
         lon?: string;
         display_name?: string;
+        addresstype?: string;
+        type?: string;
+        class?: string;
       }>;
       const first = results?.[0];
       if (!first) continue;
@@ -845,7 +927,8 @@ export async function forwardGeocodeAddress(params: {
         return {
           lat,
           lng,
-          displayName: first.display_name || q,
+          displayName: first.display_name || candidate.label,
+          precision: classifyNominatimPrecision(first, candidate.fallback),
         };
       }
     } catch {
