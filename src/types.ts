@@ -87,6 +87,18 @@ export interface DeliveryZone {
   updatedAt?: unknown;
 }
 
+export type WeekdayKey = '0' | '1' | '2' | '3' | '4' | '5' | '6';
+
+export interface DaySchedule {
+  open: boolean;
+  openingTime: string;
+  closingTime: string;
+}
+
+export type WeeklySchedule = Record<WeekdayKey, DaySchedule>;
+
+export type StoreManualOverride = 'auto' | 'force_open' | 'force_closed';
+
 export interface StoreSettings {
   storeName: string;
   storeWhatsapp?: string;
@@ -108,17 +120,24 @@ export interface StoreSettings {
   closingTime?: string;
   scheduleEnabled?: boolean;
   manualClosed?: boolean;
+  manualOverride?: StoreManualOverride;
+  manualOverrideUntil?: string | null;
+  weeklySchedule?: WeeklySchedule;
   closedMessage?: string;
   updatedAt?: unknown;
 }
 
 export interface StoreOpenStatus {
   isOpen: boolean;
-  reason: 'open' | 'manual' | 'outside_hours';
+  reason: 'open' | 'manual_open' | 'manual' | 'outside_hours' | 'closed_day';
+  mode: StoreManualOverride;
+  overrideUntilMs: number | null;
   statusLabel: string;
   detailLabel: string;
+  nextChangeLabel: string;
   openingTime: string;
   closingTime: string;
+  todayScheduleOpen: boolean;
   scheduleEnabled: boolean;
   manualClosed: boolean;
 }

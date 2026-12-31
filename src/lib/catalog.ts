@@ -124,6 +124,17 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   closingTime: '22:00',
   scheduleEnabled: true,
   manualClosed: false,
+  manualOverride: 'auto',
+  manualOverrideUntil: null,
+  weeklySchedule: {
+    '0': { open: true, openingTime: '10:00', closingTime: '22:00' },
+    '1': { open: true, openingTime: '09:00', closingTime: '22:00' },
+    '2': { open: true, openingTime: '09:00', closingTime: '22:00' },
+    '3': { open: true, openingTime: '09:00', closingTime: '22:00' },
+    '4': { open: true, openingTime: '09:00', closingTime: '22:00' },
+    '5': { open: true, openingTime: '09:00', closingTime: '23:00' },
+    '6': { open: true, openingTime: '09:00', closingTime: '23:00' },
+  },
   closedMessage: '',
 };
 

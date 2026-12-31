@@ -417,10 +417,80 @@ app.put('/api/admin/settings', requireManager, (req, res) => {
       body.scheduleEnabled !== undefined
         ? Boolean(body.scheduleEnabled)
         : cur.scheduleEnabled ?? true,
-    manualClosed:
-      body.manualClosed !== undefined
+    manualOverride: (() => {
+      const ov = body.manualOverride;
+      if (ov === 'auto' || ov === 'force_open' || ov === 'force_closed') {
+        return ov;
+      }
+      if (body.manualClosed !== undefined) {
+        return body.manualClosed ? 'force_closed' : 'auto';
+      }
+      if (
+        cur.manualOverride === 'auto' ||
+        cur.manualOverride === 'force_open' ||
+        cur.manualOverride === 'force_closed'
+      ) {
+        return cur.manualOverride;
+      }
+      return cur.manualClosed ? 'force_closed' : 'auto';
+    })(),
+    manualOverrideUntil: (() => {
+      const nextOv =
+        body.manualOverride === 'auto' ||
+        body.manualOverride === 'force_open' ||
+        body.manualOverride === 'force_closed'
+          ? body.manualOverride
+          : body.manualClosed !== undefined
+            ? body.manualClosed
+              ? 'force_closed'
+              : 'auto'
+            : cur.manualOverride || (cur.manualClosed ? 'force_closed' : 'auto');
+      if (nextOv === 'auto') return null;
+      if (body.manualOverrideUntil === null || body.manualOverrideUntil === '') {
+        return null;
+      }
+      if (typeof body.manualOverrideUntil === 'string') {
+        const ms = Date.parse(body.manualOverrideUntil);
+        return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+      }
+      return cur.manualOverrideUntil || null;
+    })(),
+    manualClosed: (() => {
+      const ov = body.manualOverride;
+      if (ov === 'force_closed') return true;
+      if (ov === 'force_open' || ov === 'auto') return false;
+      return body.manualClosed !== undefined
         ? Boolean(body.manualClosed)
-        : cur.manualClosed === true,
+        : cur.manualClosed === true;
+    })(),
+    weeklySchedule: (() => {
+      const raw = body.weeklySchedule as Record<string, Record<string, unknown>> | undefined;
+      const fallbackOpen = cleanTime(body.openingTime, cur.openingTime || '09:00');
+      const fallbackClose = cleanTime(body.closingTime, cur.closingTime || '22:00');
+      const keys = ['0', '1', '2', '3', '4', '5', '6'] as const;
+      const out: Record<string, { open: boolean; openingTime: string; closingTime: string }> = {};
+      for (const k of keys) {
+        const entry = raw && typeof raw === 'object' ? raw[k] : undefined;
+        const curEntry = cur.weeklySchedule?.[k];
+        out[k] = {
+          open:
+            entry && typeof entry.open === 'boolean'
+              ? entry.open
+              : curEntry && typeof curEntry.open === 'boolean'
+                ? curEntry.open
+                : true,
+          openingTime: cleanTime(
+            entry?.openingTime,
+            curEntry?.openingTime || fallbackOpen
+          ),
+          closingTime: cleanTime(
+            entry?.closingTime,
+            curEntry?.closingTime || fallbackClose
+          ),
+        };
+      }
+      return out as typeof cur.weeklySchedule;
+    })(),
     closedMessage:
       body.closedMessage !== undefined
         ? String(body.closedMessage || '').trim().slice(0, 160)

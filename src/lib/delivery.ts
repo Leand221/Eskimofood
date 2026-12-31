@@ -1,9 +1,32 @@
 import type {
   DeliveryRecognitionResult,
   DeliveryZone,
+  StoreManualOverride,
   StoreOpenStatus,
   StoreSettings,
+  WeekdayKey,
+  WeeklySchedule,
 } from '../types';
+
+export const WEEKDAY_LABELS: Array<{ key: WeekdayKey; short: string; full: string }> = [
+  { key: '1', short: 'Seg', full: 'Segunda-feira' },
+  { key: '2', short: 'Ter', full: 'Terça-feira' },
+  { key: '3', short: 'Qua', full: 'Quarta-feira' },
+  { key: '4', short: 'Qui', full: 'Quinta-feira' },
+  { key: '5', short: 'Sex', full: 'Sexta-feira' },
+  { key: '6', short: 'Sáb', full: 'Sábado' },
+  { key: '0', short: 'Dom', full: 'Domingo' },
+];
+
+const WEEKDAY_NAME_BY_INDEX: Record<number, string> = {
+  0: 'domingo',
+  1: 'segunda',
+  2: 'terça',
+  3: 'quarta',
+  4: 'quinta',
+  5: 'sexta',
+  6: 'sábado',
+};
 
 export function normalizeText(value: string): string {
   return value
@@ -13,66 +36,293 @@ export function normalizeText(value: string): string {
     .trim();
 }
 
-function parseTimeToMinutes(hhmm?: string): number | null {
+export function parseTimeToMinutes(hhmm?: string): number | null {
   if (!hhmm) return null;
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
   if (!match) return null;
   return Number(match[1]) * 60 + Number(match[2]);
 }
 
+function sanitizeHHMM(val: string | undefined, fallback: string): string {
+  return parseTimeToMinutes(val) !== null ? (val as string).trim() : fallback;
+}
+
+export function buildUniformWeeklySchedule(
+  openingTime = '09:00',
+  closingTime = '22:00'
+): WeeklySchedule {
+  const open = sanitizeHHMM(openingTime, '09:00');
+  const close = sanitizeHHMM(closingTime, '22:00');
+  return {
+    '0': { open: true, openingTime: open, closingTime: close },
+    '1': { open: true, openingTime: open, closingTime: close },
+    '2': { open: true, openingTime: open, closingTime: close },
+    '3': { open: true, openingTime: open, closingTime: close },
+    '4': { open: true, openingTime: open, closingTime: close },
+    '5': { open: true, openingTime: open, closingTime: close },
+    '6': { open: true, openingTime: open, closingTime: close },
+  };
+}
+
+export function normalizeWeeklySchedule(
+  raw: Partial<WeeklySchedule> | undefined,
+  fallbackOpen = '09:00',
+  fallbackClose = '22:00'
+): WeeklySchedule {
+  const openFb = sanitizeHHMM(fallbackOpen, '09:00');
+  const closeFb = sanitizeHHMM(fallbackClose, '22:00');
+  const keys: WeekdayKey[] = ['0', '1', '2', '3', '4', '5', '6'];
+  const out = {} as WeeklySchedule;
+  for (const k of keys) {
+    const entry = raw?.[k];
+    out[k] = {
+      open: typeof entry?.open === 'boolean' ? entry.open : true,
+      openingTime: sanitizeHHMM(entry?.openingTime, openFb),
+      closingTime: sanitizeHHMM(entry?.closingTime, closeFb),
+    };
+  }
+  return out;
+}
+
+function formatDurationMinutes(totalMin: number): string {
+  const safe = Math.max(0, Math.round(totalMin));
+  if (safe < 1) return 'menos de 1 min';
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m} min`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}min`;
+}
+
+function resolveEffectiveMode(
+  settings: StoreSettings,
+  nowMs: number
+): { mode: StoreManualOverride; overrideUntilMs: number | null } {
+  let mode: StoreManualOverride = 'auto';
+  if (
+    settings.manualOverride === 'force_open' ||
+    settings.manualOverride === 'force_closed' ||
+    settings.manualOverride === 'auto'
+  ) {
+    mode = settings.manualOverride;
+  } else if (settings.manualClosed === true) {
+    mode = 'force_closed';
+  }
+
+  let overrideUntilMs: number | null = null;
+  if (mode !== 'auto' && settings.manualOverrideUntil) {
+    const parsed = Date.parse(settings.manualOverrideUntil);
+    if (Number.isFinite(parsed)) {
+      if (parsed <= nowMs) {
+        // Timed manual override has expired -> automatically revert to schedule
+        return { mode: 'auto', overrideUntilMs: null };
+      }
+      overrideUntilMs = parsed;
+    }
+  }
+
+  return { mode, overrideUntilMs };
+}
+
+function findNextOpeningLabel(
+  weekly: WeeklySchedule,
+  now: Date
+): string {
+  const nowDay = now.getDay();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  for (let offset = 0; offset <= 7; offset++) {
+    const dayIdx = (nowDay + offset) % 7;
+    const key = String(dayIdx) as WeekdayKey;
+    const sched = weekly[key];
+    if (!sched.open) continue;
+    const openMin = parseTimeToMinutes(sched.openingTime);
+    if (openMin === null) continue;
+
+    if (offset === 0) {
+      if (openMin > nowMin) {
+        return `Abre hoje às ${sched.openingTime} (em ${formatDurationMinutes(openMin - nowMin)})`;
+      }
+      continue;
+    }
+    if (offset === 1) {
+      return `Abre amanhã às ${sched.openingTime}`;
+    }
+    return `Abre ${WEEKDAY_NAME_BY_INDEX[dayIdx]} às ${sched.openingTime}`;
+  }
+  return 'Sem abertura programada';
+}
+
 export function getStoreOpenStatus(
   settings: StoreSettings,
   now: Date = new Date()
 ): StoreOpenStatus {
-  const openingTime =
-    parseTimeToMinutes(settings.openingTime) !== null
-      ? (settings.openingTime as string).trim()
-      : '09:00';
-  const closingTime =
-    parseTimeToMinutes(settings.closingTime) !== null
-      ? (settings.closingTime as string).trim()
-      : '22:00';
+  const nowMs = now.getTime();
+  const fallbackOpen = sanitizeHHMM(settings.openingTime, '09:00');
+  const fallbackClose = sanitizeHHMM(settings.closingTime, '22:00');
   const scheduleEnabled = settings.scheduleEnabled ?? true;
-  const manualClosed = settings.manualClosed === true;
+  const weekly = normalizeWeeklySchedule(
+    settings.weeklySchedule,
+    fallbackOpen,
+    fallbackClose
+  );
+  const todayKey = String(now.getDay()) as WeekdayKey;
+  const todaySched = weekly[todayKey];
+  const openingTime = todaySched.openingTime;
+  const closingTime = todaySched.closingTime;
   const customMsg = (settings.closedMessage || '').trim();
 
-  if (manualClosed) {
+  const { mode, overrideUntilMs } = resolveEffectiveMode(settings, nowMs);
+  const untilSuffix =
+    overrideUntilMs !== null
+      ? ` · Volta ao automático em ${formatDurationMinutes((overrideUntilMs - nowMs) / 60000)}`
+      : '';
+
+  // 1. Manual Force Closed (overrides schedule even if within opening hours)
+  if (mode === 'force_closed') {
+    const nextLabel =
+      overrideUntilMs !== null
+        ? `Reabre no automático em ${formatDurationMinutes((overrideUntilMs - nowMs) / 60000)}`
+        : scheduleEnabled
+          ? `Fechada manualmente · Agenda normal: ${openingTime} às ${closingTime}`
+          : 'Fechada manualmente até nova liberação';
     return {
       isOpen: false,
       reason: 'manual',
+      mode: 'force_closed',
+      overrideUntilMs,
       statusLabel: 'Loja fechada no momento',
       detailLabel:
         customMsg ||
         (scheduleEnabled
-          ? `Fechada temporariamente pelo gerente · Horário normal: ${openingTime} às ${closingTime}`
-          : 'Fechada temporariamente pelo gerente. Voltamos em breve!'),
+          ? `Fechada manualmente pelo gerente${untilSuffix}`
+          : `Fechada manualmente pelo gerente${untilSuffix || '. Voltamos em breve!'}`),
+      nextChangeLabel: nextLabel,
       openingTime,
       closingTime,
+      todayScheduleOpen: todaySched.open,
       scheduleEnabled,
       manualClosed: true,
     };
   }
 
-  const openMin = parseTimeToMinutes(openingTime);
-  const closeMin = parseTimeToMinutes(closingTime);
+  // 2. Manual Force Open (overrides schedule even outside opening hours or closed day!)
+  if (mode === 'force_open') {
+    return {
+      isOpen: true,
+      reason: 'manual_open',
+      mode: 'force_open',
+      overrideUntilMs,
+      statusLabel: 'Loja aberta agora',
+      detailLabel:
+        overrideUntilMs !== null
+          ? `Abertura especial do gerente${untilSuffix}`
+          : 'Aberta manualmente pelo gerente para pedidos agora',
+      nextChangeLabel:
+        overrideUntilMs !== null
+          ? `Volta ao automático em ${formatDurationMinutes((overrideUntilMs - nowMs) / 60000)}`
+          : 'Aberta manualmente (ignorando horário marcado)',
+      openingTime,
+      closingTime,
+      todayScheduleOpen: todaySched.open,
+      scheduleEnabled,
+      manualClosed: false,
+    };
+  }
 
-  if (scheduleEnabled && openMin !== null && closeMin !== null && openMin !== closeMin) {
+  // 3. Automatic schedule mode
+  if (scheduleEnabled) {
     const nowMin = now.getHours() * 60 + now.getMinutes();
-    const isInsideHours =
-      openMin < closeMin
-        ? nowMin >= openMin && nowMin < closeMin
-        : nowMin >= openMin || nowMin < closeMin;
 
-    if (!isInsideHours) {
+    // Check if we're still inside yesterday's overnight shift
+    const prevKey = String((now.getDay() + 6) % 7) as WeekdayKey;
+    const prevSched = weekly[prevKey];
+    const prevOpenMin = parseTimeToMinutes(prevSched.openingTime);
+    const prevCloseMin = parseTimeToMinutes(prevSched.closingTime);
+    const inYesterdayOvernight =
+      prevSched.open &&
+      prevOpenMin !== null &&
+      prevCloseMin !== null &&
+      prevOpenMin > prevCloseMin &&
+      nowMin < prevCloseMin;
+
+    if (inYesterdayOvernight && prevCloseMin !== null) {
+      return {
+        isOpen: true,
+        reason: 'open',
+        mode: 'auto',
+        overrideUntilMs: null,
+        statusLabel: 'Loja aberta',
+        detailLabel: `Atendimento estendido até ${prevSched.closingTime}`,
+        nextChangeLabel: `Fecha automaticamente às ${prevSched.closingTime} (em ${formatDurationMinutes(prevCloseMin - nowMin)})`,
+        openingTime: prevSched.openingTime,
+        closingTime: prevSched.closingTime,
+        todayScheduleOpen: todaySched.open,
+        scheduleEnabled: true,
+        manualClosed: false,
+      };
+    }
+
+    if (!todaySched.open) {
+      const nextOpen = findNextOpeningLabel(weekly, now);
       return {
         isOpen: false,
-        reason: 'outside_hours',
-        statusLabel: 'Loja fechada agora',
-        detailLabel:
-          customMsg ||
-          `Nosso horário de atendimento é das ${openingTime} às ${closingTime}.`,
+        reason: 'closed_day',
+        mode: 'auto',
+        overrideUntilMs: null,
+        statusLabel: 'Fechada hoje',
+        detailLabel: customMsg || `Não abrimos nesta ${WEEKDAY_NAME_BY_INDEX[now.getDay()]}. ${nextOpen}.`,
+        nextChangeLabel: nextOpen,
         openingTime,
         closingTime,
+        todayScheduleOpen: false,
+        scheduleEnabled: true,
+        manualClosed: false,
+      };
+    }
+
+    const openMin = parseTimeToMinutes(openingTime);
+    const closeMin = parseTimeToMinutes(closingTime);
+
+    if (openMin !== null && closeMin !== null && openMin !== closeMin) {
+      const isInsideHours =
+        openMin < closeMin
+          ? nowMin >= openMin && nowMin < closeMin
+          : nowMin >= openMin || nowMin < closeMin;
+
+      if (!isInsideHours) {
+        const nextOpen = findNextOpeningLabel(weekly, now);
+        return {
+          isOpen: false,
+          reason: 'outside_hours',
+          mode: 'auto',
+          overrideUntilMs: null,
+          statusLabel: 'Loja fechada agora',
+          detailLabel:
+            customMsg ||
+            `Horário hoje: ${openingTime} às ${closingTime}. ${nextOpen}.`,
+          nextChangeLabel: nextOpen,
+          openingTime,
+          closingTime,
+          todayScheduleOpen: true,
+          scheduleEnabled: true,
+          manualClosed: false,
+        };
+      }
+
+      const minutesToClose =
+        openMin < closeMin ? closeMin - nowMin : 24 * 60 - nowMin + closeMin;
+      return {
+        isOpen: true,
+        reason: 'open',
+        mode: 'auto',
+        overrideUntilMs: null,
+        statusLabel: 'Loja aberta',
+        detailLabel: `Atendimento hoje das ${openingTime} às ${closingTime}`,
+        nextChangeLabel: `Fecha automaticamente às ${closingTime} (em ${formatDurationMinutes(minutesToClose)})`,
+        openingTime,
+        closingTime,
+        todayScheduleOpen: true,
         scheduleEnabled: true,
         manualClosed: false,
       };
@@ -82,12 +332,14 @@ export function getStoreOpenStatus(
   return {
     isOpen: true,
     reason: 'open',
+    mode: 'auto',
+    overrideUntilMs: null,
     statusLabel: 'Loja aberta',
-    detailLabel: scheduleEnabled
-      ? `Atendimento hoje das ${openingTime} às ${closingTime}`
-      : 'Aberta para pedidos agora',
+    detailLabel: 'Aberta para pedidos agora',
+    nextChangeLabel: 'Horário automático desativado',
     openingTime,
     closingTime,
+    todayScheduleOpen: todaySched.open,
     scheduleEnabled,
     manualClosed: false,
   };

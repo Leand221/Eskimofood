@@ -54,6 +54,7 @@ import {
 } from 'firebase/firestore';
 import { DeliveryRadiusMap } from './DeliveryRadiusMap';
 import { ManagementTab } from './manager/ManagementTab';
+import { HoursTab } from './manager/HoursTab';
 import { WhatsAppTab } from './manager/WhatsAppTab';
 import {
   FreightBaseCalculator,
@@ -83,6 +84,7 @@ import {
   getStoreOpenStatus,
   lookupCep,
   normalizeText,
+  normalizeWeeklySchedule,
   reverseGeocodeCoords,
 } from '../lib/delivery';
 import {
@@ -105,7 +107,9 @@ import type {
   Product,
   ProductCategory,
   ProductGroup,
+  StoreManualOverride,
   StoreSettings,
+  WeeklySchedule,
   WhatsAppGatewayConfigSummary,
   WhatsAppProviderMode,
   WhatsAppState,
@@ -442,6 +446,25 @@ export function ManagerPanel({
   const [manualClosedInput, setManualClosedInput] = useState(
     settings.manualClosed === true
   );
+  const [manualOverrideInput, setManualOverrideInput] = useState<StoreManualOverride>(
+    settings.manualOverride === 'force_open' ||
+      settings.manualOverride === 'force_closed' ||
+      settings.manualOverride === 'auto'
+      ? settings.manualOverride
+      : settings.manualClosed
+        ? 'force_closed'
+        : 'auto'
+  );
+  const [manualOverrideUntilInput, setManualOverrideUntilInput] = useState<string | null>(
+    settings.manualOverrideUntil ?? null
+  );
+  const [weeklyScheduleInput, setWeeklyScheduleInput] = useState<WeeklySchedule>(() =>
+    normalizeWeeklySchedule(
+      settings.weeklySchedule,
+      settings.openingTime || '09:00',
+      settings.closingTime || '22:00'
+    )
+  );
   const [closedMessageInput, setClosedMessageInput] = useState(
     settings.closedMessage || ''
   );
@@ -484,6 +507,23 @@ export function ManagerPanel({
     setClosingTimeInput(settings.closingTime || '22:00');
     setScheduleEnabledInput(settings.scheduleEnabled ?? true);
     setManualClosedInput(settings.manualClosed === true);
+    setManualOverrideInput(
+      settings.manualOverride === 'force_open' ||
+        settings.manualOverride === 'force_closed' ||
+        settings.manualOverride === 'auto'
+        ? settings.manualOverride
+        : settings.manualClosed
+          ? 'force_closed'
+          : 'auto'
+    );
+    setManualOverrideUntilInput(settings.manualOverrideUntil ?? null);
+    setWeeklyScheduleInput(
+      normalizeWeeklySchedule(
+        settings.weeklySchedule,
+        settings.openingTime || '09:00',
+        settings.closingTime || '22:00'
+      )
+    );
     setClosedMessageInput(settings.closedMessage || '');
   }, [settings]);
 
@@ -1734,7 +1774,11 @@ export function ManagerPanel({
     }
   }
 
-  function buildSettingsPayload(overrides?: { manualClosed?: boolean }) {
+  function buildSettingsPayload(overrides?: {
+    manualClosed?: boolean;
+    manualOverride?: StoreManualOverride;
+    manualOverrideUntil?: string | null;
+  }) {
     const fuelNum = Math.max(
       0,
       Math.min(100, Number(fuelPriceInput.replace(',', '.')) || 0)
@@ -1806,10 +1850,25 @@ export function ManagerPanel({
       openingTime: cleanOpen,
       closingTime: cleanClose,
       scheduleEnabled: Boolean(scheduleEnabledInput),
+      manualOverride:
+        overrides?.manualOverride !== undefined
+          ? overrides.manualOverride
+          : overrides?.manualClosed !== undefined
+            ? overrides.manualClosed
+              ? 'force_closed'
+              : 'auto'
+            : manualOverrideInput,
+      manualOverrideUntil:
+        overrides?.manualOverrideUntil !== undefined
+          ? overrides.manualOverrideUntil
+          : manualOverrideUntilInput,
       manualClosed:
-        overrides?.manualClosed !== undefined
-          ? overrides.manualClosed
-          : Boolean(manualClosedInput),
+        overrides?.manualOverride !== undefined
+          ? overrides.manualOverride === 'force_closed'
+          : overrides?.manualClosed !== undefined
+            ? overrides.manualClosed
+            : manualOverrideInput === 'force_closed',
+      weeklySchedule: weeklyScheduleInput,
       closedMessage: closedMessageInput.trim().slice(0, 160),
     };
   }
@@ -1834,36 +1893,74 @@ export function ManagerPanel({
     }
   }
 
-  async function handleToggleManualClosed() {
-    const nextClosed = !manualClosedInput;
+  async function handleSetOverrideMode(
+    nextMode: StoreManualOverride,
+    durationMinutes?: number | null
+  ) {
+    const prevMode = manualOverrideInput;
+    const prevUntil = manualOverrideUntilInput;
+    const prevClosed = manualClosedInput;
+    const nextUntil =
+      nextMode !== 'auto' && durationMinutes && durationMinutes > 0
+        ? new Date(Date.now() + durationMinutes * 60000).toISOString()
+        : null;
+
     setTogglingStoreOpen(true);
     setHoursNotice('');
-    setManualClosedInput(nextClosed);
+    setManualOverrideInput(nextMode);
+    setManualOverrideUntilInput(nextUntil);
+    setManualClosedInput(nextMode === 'force_closed');
 
     try {
       await adminApiRequest(
         '/api/admin/settings',
         'PUT',
-        buildSettingsPayload({ manualClosed: nextClosed })
+        buildSettingsPayload({
+          manualOverride: nextMode,
+          manualOverrideUntil: nextUntil,
+          manualClosed: nextMode === 'force_closed',
+        })
       );
-      setOrderNotice({
-        type: nextClosed ? 'warning' : 'success',
-        text: nextClosed
-          ? 'Loja fechada manualmente! O site continua no ar, mas os clientes veem que a loja está fechada.'
-          : 'Loja reaberta! Clientes podem fazer pedidos normalmente dentro do horário configurado.',
-      });
-      setHoursNotice(
-        nextClosed
-          ? 'Loja fechada manualmente com sucesso.'
-          : 'Loja reaberta para atendimento!'
-      );
+      const timerText =
+        durationMinutes && durationMinutes > 0
+          ? ` (volta ao automático em ${durationMinutes >= 60 ? `${durationMinutes / 60}h` : `${durationMinutes} min`})`
+          : '';
+      if (nextMode === 'force_open') {
+        setOrderNotice({
+          type: 'success',
+          text: `Loja ABERTA manualmente${timerText}! Clientes podem pedir agora mesmo fora do horário marcado.`,
+        });
+        setHoursNotice(`Loja aberta manualmente${timerText}!`);
+      } else if (nextMode === 'force_closed') {
+        setOrderNotice({
+          type: 'warning',
+          text: `Loja FECHADA manualmente${timerText}! O site segue no ar mostrando que está fechada.`,
+        });
+        setHoursNotice(`Loja fechada manualmente${timerText}.`);
+      } else {
+        setOrderNotice({
+          type: 'success',
+          text: 'Loja voltou para o modo Automático (seguindo a agenda semanal).',
+        });
+        setHoursNotice('Modo automático ativado — seguindo o horário marcado!');
+      }
     } catch (error) {
-      setManualClosedInput(!nextClosed);
+      setManualOverrideInput(prevMode);
+      setManualOverrideUntilInput(prevUntil);
+      setManualClosedInput(prevClosed);
       setHoursNotice(
         error instanceof Error ? error.message : 'Erro ao alterar status da loja.'
       );
     } finally {
       setTogglingStoreOpen(false);
+    }
+  }
+
+  async function handleToggleManualClosed() {
+    if (liveStoreStatus.isOpen) {
+      await handleSetOverrideMode('force_closed', null);
+    } else {
+      await handleSetOverrideMode('force_open', null);
     }
   }
 
@@ -2256,27 +2353,25 @@ export function ManagerPanel({
               disabled={togglingStoreOpen}
               onClick={handleToggleManualClosed}
               className={`inline-flex items-center gap-1.5 px-3 py-2 font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap border ${
-                manualClosedInput
-                  ? 'bg-green-600 hover:bg-green-700 border-green-700 text-white'
-                  : liveStoreStatus.isOpen
-                    ? 'bg-red-50 hover:bg-red-100 border-red-200 text-red-700'
-                    : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                liveStoreStatus.isOpen
+                  ? 'bg-red-50 hover:bg-red-100 border-red-200 text-red-700'
+                  : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-700 text-white'
               }`}
               title={
-                manualClosedInput
-                  ? 'Clique para reabrir a loja para pedidos'
-                  : 'Clique para fechar a loja temporariamente agora'
+                liveStoreStatus.isOpen
+                  ? 'Clique para fechar a loja manualmente agora'
+                  : 'Clique para abrir a loja manualmente agora (mesmo fora do horário)'
               }
             >
-              {manualClosedInput ? (
+              {liveStoreStatus.isOpen ? (
                 <>
-                  <Unlock className="w-3.5 h-3.5" />
-                  {togglingStoreOpen ? 'Reabrindo...' : 'Reabrir Loja'}
+                  <Lock className="w-3.5 h-3.5" />
+                  {togglingStoreOpen ? 'Fechando...' : 'Fechar Agora'}
                 </>
               ) : (
                 <>
-                  <Lock className="w-3.5 h-3.5" />
-                  {togglingStoreOpen ? 'Fechando...' : 'Dar uma Fechada'}
+                  <Unlock className="w-3.5 h-3.5" />
+                  {togglingStoreOpen ? 'Abrindo...' : 'Abrir Agora'}
                 </>
               )}
             </button>
@@ -3868,171 +3963,29 @@ export function ManagerPanel({
             );
           })()}
 
-          {/* TAB 4: STORE OPENING/CLOSING HOURS & MANUAL CLOSE */}
+          {/* TAB 4: INNOVATIVE STORE HOURS & MANUAL/AUTO MASTER CONTROL */}
           {activeTab === 'hours' && (
-            <section className="space-y-6">
-              <div>
-                <h1 className="font-display text-2xl font-bold text-neutral-900">
-                  Horário de Funcionamento & Fechamento Rápido
-                </h1>
-                <p className="text-sm text-neutral-500">
-                  Configure a hora de abrir e fechar automaticamente ou dê uma fechada manual a qualquer momento — o site continua no ar mostrando que a loja está fechada.
-                </p>
-              </div>
-
-              {hoursNotice && (
-                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-green-50 border border-green-200 text-green-900 text-xs font-semibold rounded-xl">
-                  <span>{hoursNotice}</span>
-                  <button
-                    type="button"
-                    onClick={() => setHoursNotice('')}
-                    className="p-1 text-green-700 hover:text-green-950 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              {/* Live Store Status & 1-Click Manual Close */}
-              <div
-                className={`border rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                  liveStoreStatus.isOpen
-                    ? 'bg-green-50 border-green-200'
-                    : 'bg-red-50 border-red-200'
-                }`}
-              >
-                <div className="space-y-1">
-                  <p
-                    className={`text-xs font-bold uppercase tracking-wide ${
-                      liveStoreStatus.isOpen ? 'text-green-800' : 'text-red-700'
-                    }`}
-                  >
-                    Status Atual na Vitrine
-                  </p>
-                  <h2 className="font-display text-xl font-extrabold text-neutral-900">
-                    {liveStoreStatus.isOpen
-                      ? 'Loja Aberta para Pedidos'
-                      : liveStoreStatus.reason === 'manual'
-                        ? 'Loja Fechada Manualmente pelo Gerente'
-                        : 'Loja Fechada (Fora do Horário)'}
-                  </h2>
-                  <p className="text-sm text-neutral-700">{liveStoreStatus.detailLabel}</p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={togglingStoreOpen}
-                  onClick={handleToggleManualClosed}
-                  className={`inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-extrabold rounded-xl shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    manualClosedInput
-                      ? 'bg-green-600 hover:bg-green-700 text-white'
-                      : 'bg-red-600 hover:bg-red-700 text-white'
-                  }`}
-                >
-                  {manualClosedInput ? (
-                    <>
-                      <Unlock className="w-4 h-4" />
-                      {togglingStoreOpen ? 'Reabrindo...' : 'Reabrir Loja Agora'}
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-4 h-4" />
-                      {togglingStoreOpen
-                        ? 'Fechando...'
-                        : 'Dar uma Fechada Agora'}
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {/* Automatic Opening & Closing Schedule Form */}
-              <form
-                onSubmit={handleSaveSettings}
-                className="bg-white border border-neutral-200 rounded-2xl p-6 space-y-5"
-              >
-                <div className="flex items-start justify-between gap-4 pb-4 border-b border-neutral-100">
-                  <div>
-                    <h3 className="font-display text-base font-bold text-neutral-900">
-                      Horário Automático de Abertura e Fechamento
-                    </h3>
-                    <p className="text-xs text-neutral-500 mt-0.5">
-                      Fora deste horário, o site continua visível para os clientes verem os sorvetes, mas os pedidos ficam pausados automaticamente.
-                    </p>
-                  </div>
-                  <label className="inline-flex items-center gap-2 text-xs font-bold text-neutral-800 cursor-pointer shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={scheduleEnabledInput}
-                      onChange={(e) => setScheduleEnabledInput(e.target.checked)}
-                      className="rounded border-neutral-300 text-red-600"
-                    />
-                    Ativar horário automático
-                  </label>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
-                      Horário de Abertura *
-                    </label>
-                    <input
-                      type="time"
-                      required
-                      value={openingTimeInput}
-                      onChange={(e) => setOpeningTimeInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-base font-bold border border-neutral-300 rounded-xl tabular-nums focus:outline-none focus:ring-2 focus:ring-red-600"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
-                      Horário de Fechamento *
-                    </label>
-                    <input
-                      type="time"
-                      required
-                      value={closingTimeInput}
-                      onChange={(e) => setClosingTimeInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-base font-bold border border-neutral-300 rounded-xl tabular-nums focus:outline-none focus:ring-2 focus:ring-red-600"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 mb-1.5">
-                    Aviso personalizado quando a loja estiver fechada (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={closedMessageInput}
-                    onChange={(e) => setClosedMessageInput(e.target.value)}
-                    placeholder="Ex: Estamos reabastecendo os freezers! Voltamos já já às 14h."
-                    className="w-full px-3.5 py-2.5 text-sm border border-neutral-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-600"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-neutral-100">
-                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-red-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={manualClosedInput}
-                      onChange={(e) => setManualClosedInput(e.target.checked)}
-                      className="rounded border-neutral-300 text-red-600"
-                    />
-                    Manter loja fechada manualmente (mesmo dentro do horário)
-                  </label>
-
-                  <button
-                    type="submit"
-                    disabled={savingSettings}
-                    className="px-5 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-bold rounded-xl cursor-pointer"
-                  >
-                    {savingSettings ? 'Salvando...' : 'Salvar Horário e Aviso'}
-                  </button>
-                </div>
-              </form>
-            </section>
+            <HoursTab
+              nowMs={nowMs}
+              liveStoreStatus={liveStoreStatus}
+              scheduleEnabled={scheduleEnabledInput}
+              onChangeScheduleEnabled={setScheduleEnabledInput}
+              manualOverride={manualOverrideInput}
+              openingTime={openingTimeInput}
+              onChangeOpeningTime={setOpeningTimeInput}
+              closingTime={closingTimeInput}
+              onChangeClosingTime={setClosingTimeInput}
+              weeklySchedule={weeklyScheduleInput}
+              onChangeWeeklySchedule={setWeeklyScheduleInput}
+              closedMessage={closedMessageInput}
+              onChangeClosedMessage={setClosedMessageInput}
+              togglingStoreOpen={togglingStoreOpen}
+              savingSettings={savingSettings}
+              hoursNotice={hoursNotice}
+              onDismissNotice={() => setHoursNotice('')}
+              onSetOverrideMode={(mode, mins) => void handleSetOverrideMode(mode, mins)}
+              onSaveSettings={(e) => void handleSaveSettings(e)}
+            />
           )}
 
           {/* TAB 5: WHATSAPP QR API */}

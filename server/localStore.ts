@@ -73,6 +73,17 @@ function createDefaultStoreData(): LocalStoreData {
         ...(DEFAULT_STORE_SETTINGS.blockedNeighborhoods || []),
       ],
       blockedCities: [...(DEFAULT_STORE_SETTINGS.blockedCities || [])],
+      weeklySchedule: DEFAULT_STORE_SETTINGS.weeklySchedule
+        ? {
+            '0': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['0'] },
+            '1': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['1'] },
+            '2': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['2'] },
+            '3': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['3'] },
+            '4': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['4'] },
+            '5': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['5'] },
+            '6': { ...DEFAULT_STORE_SETTINGS.weeklySchedule['6'] },
+          }
+        : undefined,
     },
     updatedAt: new Date().toISOString(),
   };
